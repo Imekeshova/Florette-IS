@@ -1,0 +1,320 @@
+/* Florette IS front end: plain JavaScript, no libraries. */
+"use strict";
+
+const $ = (sel, root) => (root || document).querySelector(sel);
+const view = $("#view");
+const STATUS_CLASS = { "New": "b-New", "Paid": "b-Paid", "Being made": "b-Being", "Photo approved": "b-Photo", "Picked up": "b-Picked", "Delivered": "b-Delivered" };
+const THEME_NAMES = { photo_mismatch: "Photo does not match", freshness: "Freshness", delivery_timing: "Delivery time", service: "Service / communication", order_content: "Order content (quantity, extras)", price_payment: "Price / payment", atmosphere: "Shop atmosphere" };
+
+function esc(s) {
+  return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+const kzt = (n) => (n == null ? "-" : Number(n).toLocaleString("en-US") + " ₸");
+const num = (n) => (n == null ? "-" : Number(n).toLocaleString("en-US"));
+
+async function api(path, opts) {
+  const res = await fetch("/api" + path, opts);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Request failed");
+  return data;
+}
+function post(path, body) {
+  return api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+}
+let toastTimer;
+function toast(msg, isErr) {
+  const t = $("#toast");
+  t.textContent = msg;
+  t.className = "toast" + (isErr ? " err" : "");
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, 3800);
+}
+function badge(status) {
+  return '<span class="badge ' + (STATUS_CLASS[status] || "") + '">' + esc(status) + "</span>";
+}
+function closeModal() { $("#modal-root").innerHTML = ""; }
+function openModal(html, wide) {
+  $("#modal-root").innerHTML = '<div class="overlay" id="overlay"><div class="modal' + (wide ? " wide" : "") + '">' + html + "</div></div>";
+  $("#overlay").addEventListener("mousedown", (e) => { if (e.target.id === "overlay") closeModal(); });
+}
+
+function bqImg(id) { return "/static/img/bq" + (((id - 1) % 10) + 1) + ".jpg"; }
+
+/* ------------------------------------------------------------ router */
+const routes = { home: renderHome, dashboard: renderDashboard, orders: renderOrders, catalog: renderCatalog, sql: renderSql, reviews: renderReviews };
+function route() {
+  const name = (location.hash || "#home").slice(1);
+  const fn = routes[name] || renderHome;
+  document.querySelectorAll("#tabs a").forEach((a) => a.classList.toggle("on", a.dataset.tab === name));
+  closeModal();
+  view.innerHTML = '<p class="muted">Loading...</p>';
+  fn().catch((e) => { view.innerHTML = '<div class="note rose">Could not load this page: ' + esc(e.message) + "</div>"; });
+}
+window.addEventListener("hashchange", route);
+
+/* ------------------------------------------------------------ dashboard */
+function barList(items, labelKey, valKey, fmt, cls) {
+  const max = Math.max.apply(null, items.map((i) => i[valKey]).concat([1]));
+  return items.map((i) =>
+    '<div class="bar-row"><div>' + esc(i[labelKey]) + '</div><div class="bar"><i class="' + (cls || "") + '" style="width:' + (100 * i[valKey] / max).toFixed(1) + '%"></i></div><div class="num">' + fmt(i[valKey]) + "</div></div>"
+  ).join("");
+}
+
+function daysChart(daily, peaks) {
+  const w = 1100, h = 190, pad = 22;
+  const start = new Date(daily[0].day + "T00:00:00"), end = new Date(daily[daily.length - 1].day + "T00:00:00");
+  const n = Math.round((end - start) / 86400000) + 1;
+  const map = {};
+  daily.forEach((d) => { map[d.day] = d; });
+  const max = Math.max.apply(null, daily.map((d) => d.orders));
+  const bw = (w - pad * 2) / n;
+  let svg = "";
+  for (let i = 0; i < n; i++) {
+    const d = new Date(start.getTime() + i * 86400000);
+    const key = d.toISOString().slice(0, 10);
+    const row = map[key];
+    const x = pad + i * bw;
+    if (!row) continue;
+    const bh = (h - 50) * row.orders / max;
+    const lateH = (h - 50) * row.late / max;
+    const peak = peaks.indexOf(key) >= 0;
+    svg += '<rect x="' + (x + 1).toFixed(1) + '" y="' + (h - 24 - bh).toFixed(1) + '" width="' + (bw - 2).toFixed(1) + '" height="' + bh.toFixed(1) + '" rx="2" fill="' + (peak ? "#EBA9B8" : "#A8B58A") + '"><title>' + key + ": " + row.orders + " orders, " + row.late + " late</title></rect>";
+    if (row.late) svg += '<rect x="' + (x + 1).toFixed(1) + '" y="' + (h - 24 - lateH).toFixed(1) + '" width="' + (bw - 2).toFixed(1) + '" height="' + lateH.toFixed(1) + '" rx="2" fill="#8E4A55" opacity=".85"/>';
+    if (row.orders >= 12) svg += '<text x="' + (x + bw / 2).toFixed(1) + '" y="' + (h - 28 - bh).toFixed(1) + '" font-size="11" text-anchor="middle" fill="#555">' + row.orders + "</text>";
+    if (key === "2026-02-14" || key === "2026-03-08") svg += '<text x="' + (x + bw / 2).toFixed(1) + '" y="' + (h - 8) + '" font-size="11" text-anchor="middle" fill="#8d2e40">' + (key === "2026-02-14" ? "14 Feb" : "8 Mar") + "</text>";
+  }
+  [["2026-01-15", "Jan"], ["2026-02-01", "Feb"], ["2026-03-01", "Mar"]].forEach((m) => {
+    const i = Math.round((new Date(m[0] + "T00:00:00") - start) / 86400000);
+    if (i >= 0 && i < n) svg += '<text x="' + (pad + i * bw).toFixed(1) + '" y="12" font-size="11" fill="#777">' + m[1] + "</text>";
+  });
+  return '<svg class="chart-days" viewBox="0 0 ' + w + " " + h + '" preserveAspectRatio="none">' + svg + "</svg>";
+}
+
+async function renderDashboard() {
+  const d = await api("/dashboard");
+  const k = d.kpi;
+  const kpi = (label, value, hint, cls) => '<div class="card kpi ' + (cls || "") + '"><div class="label">' + label + '</div><div class="value">' + value + '</div><div class="hint">' + hint + "</div></div>";
+  view.innerHTML =
+    "<h1>Business dashboard</h1>" +
+    '<p class="sub">All delivered orders (120 simulated orders, 13 Jan to 15 Mar 2026, plus orders created in this demo). Late = delivered after the chosen time slot.</p>' +
+    '<div class="grid kpis">' +
+    kpi("Orders delivered", num(k.orders), "revenue " + kzt(k.revenue)) +
+    kpi("On-time delivery", k.on_time_percent + " %", num(k.late_orders) + " late orders", k.on_time_percent < 95 ? "bad" : "good") +
+    kpi("Delivery duration", k.avg_delivery_min + " min", "pick-up to delivery") +
+    kpi("Revenue / order", kzt(k.avg_order), "average order value") +
+    kpi("Repeat customers", k.repeat_percent + " %", "ordered 2+ times") +
+    kpi("Average rating", k.avg_rating, num(k.rated) + " rated orders") +
+    "</div>" +
+    '<div class="grid two"><div class="card"><h2>Revenue by channel</h2>' + barList(d.channels, "channel", "revenue", kzt) +
+    '</div><div class="card"><h2>Bestselling bouquets (units)</h2>' + barList(d.top, "bouquet", "units", num, "blue") + "</div></div>" +
+    '<div class="card" style="margin-bottom:14px"><h2>Deliveries per day</h2>' + daysChart(d.daily, d.peak_days) +
+    '<div class="legend"><span style="--c:#A8B58A">normal day</span><span style="--c:#EBA9B8">holiday period (13-15 Feb, 6-8 Mar)</span><span style="--c:#8E4A55">late deliveries</span></div></div>' +
+    '<div class="card" style="margin-bottom:14px"><h2>Orders in progress</h2>' +
+    (d.active.length
+      ? "<table><tr><th>Order</th><th>Customer</th><th>Bouquet</th><th>Status</th><th>Delivery slot</th></tr>" + d.active.map((a) =>
+        '<tr class="' + (a.overdue ? "overdue" : "") + '"><td>' + esc(a.order_id) + "</td><td>" + esc(a.customer_name) + "</td><td>" + esc(a.bouquet) + "</td><td>" + badge(a.status) + "</td><td>" + esc(a.delivery_slot) + (a.overdue ? ' <span class="red">overdue</span>' : "") + "</td></tr>").join("") + "</table>"
+      : '<p class="muted">No open orders. Create one in the Orders tab.</p>') + "</div>" +
+    '<h2 style="margin-top:22px">Decisions this dashboard supports</h2><div class="grid two" id="decisions"></div>';
+  renderDecisions();
+}
+
+async function renderDecisions() {
+  const box = $("#decisions");
+  box.innerHTML =
+    '<div class="card"><span class="tag op">Operational</span><span class="tag st">Structured</span><h2 style="margin-top:8px">1. How many couriers do we need on a busy day?</h2>' +
+    '<p class="muted small">Fixed rule: one courier can do about 3 deliveries in a 2-hour window. Look at the busiest 2-hour window of the day.</p>' +
+    '<div class="row-inline"><div><label>Day</label><select id="d1-date"><option value="2026-03-08">8 Mar 2026 (holiday)</option><option value="2026-02-14">14 Feb 2026 (holiday)</option><option value="2026-02-21">21 Feb 2026 (normal)</option><option value="2026-01-24">24 Jan 2026 (normal)</option></select></div>' +
+    '<div><label>Deliveries per courier / 2 h</label><input id="d1-cap" type="number" min="1" max="10" value="3"></div></div><div id="d1-out"></div></div>' +
+    '<div class="card"><span class="tag mg">Managerial</span><span class="tag st">Semi-structured</span><h2 style="margin-top:8px">2. How many flowers do we buy before a holiday?</h2>' +
+    '<p class="muted small">Start from what we sold on the same day last year. The manager adds judgement: expected growth and a safety margin.</p>' +
+    '<div class="row-inline"><div><label>Holiday (last year)</label><select id="d2-peak"><option value="2026-03-08">8 March</option><option value="2026-02-14">14 February</option></select></div>' +
+    '<div><label>Growth: <b id="d2-g-v">10</b> %</label><input id="d2-g" type="range" min="0" max="40" value="10"></div>' +
+    '<div><label>Safety margin: <b id="d2-s-v">10</b> %</label><input id="d2-s" type="range" min="0" max="30" value="10"></div></div><div id="d2-out"></div></div>';
+  async function d1() {
+    const r = await api("/decision/couriers?date=" + $("#d1-date").value + "&capacity=" + ($("#d1-cap").value || 3));
+    $("#d1-out").innerHTML = '<div class="dec-result">' + r.total_orders + " orders on this day. Busiest window: " + r.blocks.filter((b) => b.orders === r.peak_block_orders).map((b) => b.from + "-" + b.to).join(", ") +
+      " with " + r.peak_block_orders + " orders.<br>Couriers needed: <b>" + r.couriers_needed + "</b></div>" +
+      '<div style="margin-top:8px">' + barList(r.blocks.map((b) => ({ label: b.from + "-" + b.to, orders: b.orders })), "label", "orders", num) + "</div>";
+  }
+  async function d2() {
+    const g = $("#d2-g").value, s = $("#d2-s").value;
+    $("#d2-g-v").textContent = g; $("#d2-s-v").textContent = s;
+    const r = await api("/decision/purchase?peak=" + $("#d2-peak").value + "&growth=" + g + "&safety=" + s);
+    $("#d2-out").innerHTML = '<div class="dec-result">Sold on that day: <b>' + num(r.total_stems) + "</b> stems. Buy: <b>" + num(r.recommended_stems) + "</b> stems (x" + r.factor + ").</div>" +
+      '<table style="margin-top:8px"><tr><th>Bouquet</th><th class="num">Sold</th><th class="num">Prepare</th></tr>' +
+      r.rows.map((x) => "<tr><td>" + esc(x.bouquet) + '</td><td class="num">' + x.units + '</td><td class="num">' + x.recommended_units + "</td></tr>").join("") + "</table>";
+  }
+  ["d1-date", "d1-cap"].forEach((id) => $("#" + id).addEventListener("input", d1));
+  ["d2-peak", "d2-g", "d2-s"].forEach((id) => $("#" + id).addEventListener("input", d2));
+  d1(); d2();
+}
+
+/* ------------------------------------------------------------ orders */
+let orderFilter = { q: "", status: "", channel: "", late: false };
+
+async function renderOrders() {
+  view.innerHTML =
+    "<h1>Orders</h1>" +
+    '<p class="sub">One register for every channel. Each order gets a number and moves through six steps; time stamps are saved at every step.</p>' +
+    '<div class="toolbar">' +
+    '<div class="grow"><label>Search</label><input id="f-q" placeholder="Order number, customer, phone, bouquet" value="' + esc(orderFilter.q) + '"></div>' +
+    '<div><label>Status</label><select id="f-status"><option value="">All</option><option value="active">Open orders</option>' + ["New", "Paid", "Being made", "Photo approved", "Picked up", "Delivered"].map((s) => '<option value="' + s + '">' + s + "</option>").join("") + "</select></div>" +
+    '<div><label>Channel</label><select id="f-channel"><option value="">All</option>' + ["Instagram", "WhatsApp", "TikTok", "Walk-in"].map((s) => '<option value="' + s + '">' + s + "</option>").join("") + "</select></div>" +
+    '<div><label>&nbsp;</label><label style="color:inherit"><input type="checkbox" id="f-late"> Late only</label></div>' +
+    '<div><label>&nbsp;</label><button class="primary" id="new-order">+ New order</button></div></div>' +
+    '<div class="card" style="padding:6px 10px"><div id="orders-table"></div></div>';
+  $("#f-status").value = orderFilter.status; $("#f-channel").value = orderFilter.channel; $("#f-late").checked = orderFilter.late;
+  const reload = () => {
+    orderFilter = { q: $("#f-q").value, status: $("#f-status").value, channel: $("#f-channel").value, late: $("#f-late").checked };
+    loadOrders();
+  };
+  ["f-q", "f-status", "f-channel", "f-late"].forEach((id) => $("#" + id).addEventListener("input", reload));
+  $("#new-order").addEventListener("click", openNewOrder);
+  await loadOrders();
+}
+
+async function loadOrders() {
+  const f = orderFilter;
+  const r = await api("/orders?q=" + encodeURIComponent(f.q) + "&status=" + encodeURIComponent(f.status) + "&channel=" + encodeURIComponent(f.channel) + (f.late ? "&late=1" : ""));
+  const box = $("#orders-table");
+  if (!box) return;
+  if (!r.orders.length) { box.innerHTML = '<p class="muted" style="padding:12px">No orders match.</p>'; return; }
+  box.innerHTML = "<table><tr><th>Order</th><th>Customer</th><th>Bouquet</th><th class=\"num\">Amount</th><th>Channel</th><th>Delivery slot</th><th>Status</th><th>Photo</th><th></th></tr>" +
+    r.orders.map((o) => {
+      const cls = o.on_time === "no" ? "late" : (o.overdue ? "overdue" : "");
+      const timing = o.on_time === "no" ? ' <span class="red">late</span>' : (o.overdue ? ' <span class="red">overdue</span>' : (o.on_time === "yes" ? ' <span class="green">on time</span>' : ""));
+      const photo = o.photo_link ? (o.photo_approved ? '<span class="green">approved</span>' : "attached") : '<span class="muted">none</span>';
+      return '<tr class="' + cls + '"><td><a href="#" data-open="' + o.order_id + '">' + o.order_id + "</a>" + (o.is_demo ? ' <span class="chip">live</span>' : "") + "</td><td>" + esc(o.customer_name) + '<div class="muted small">' + esc(o.phone) + "</div></td><td>" + esc(o.bouquet) + (o.quantity > 1 ? " x" + o.quantity : "") + '</td><td class="num">' + num(o.amount) + "</td><td>" + esc(o.channel) + "</td><td>" + esc(o.delivery_slot) + timing + "</td><td>" + badge(o.status) + "</td><td>" + photo + "</td><td>" +
+        (o.next_status ? '<button class="small-btn" data-adv="' + o.order_id + '">&rarr; ' + esc(o.next_status) + "</button>" : "") + "</td></tr>";
+    }).join("") + "</table>" + '<p class="muted small" style="padding:6px 8px">Showing ' + r.orders.length + " of " + r.total_in_db + " orders.</p>";
+  box.querySelectorAll("[data-adv]").forEach((b) => b.addEventListener("click", () => advance(b.dataset.adv)));
+  box.querySelectorAll("[data-open]").forEach((a) => a.addEventListener("click", (e) => { e.preventDefault(); openOrder(a.dataset.open); }));
+}
+
+async function advance(id) {
+  try {
+    const o = await post("/orders/" + id + "/advance");
+    toast(id + " is now: " + o.status);
+    await loadOrders();
+    if ($(".modal")) openOrder(id);
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function openOrder(id) {
+  const o = await api("/orders/" + id);
+  const canPhoto = o.status !== "Picked up" && o.status !== "Delivered";
+  openModal(
+    '<h2>' + esc(o.order_id) + " " + badge(o.status) + (o.on_time === "no" ? ' <span class="red">late</span>' : "") + "</h2>" +
+    '<p class="muted">' + esc(o.customer_name) + ", " + esc(o.phone) + " · " + esc(o.channel) + "<br>" + esc(o.bouquet) + (o.quantity > 1 ? " x" + o.quantity : "") + " · " + kzt(o.amount) + "<br>" + esc(o.address) + " · slot " + esc(o.delivery_slot) + "</p>" +
+    "<h3>History</h3><ul class=\"timeline\">" + o.log.map((l) => "<li>" + esc(l.status) + '<span class="t">' + esc(l.changed_at) + "</span></li>").join("") + "</ul>" +
+    "<h3>Bouquet photo (customer approval)</h3>" +
+    (o.photo_link ? (/^\/uploads\//.test(o.photo_link) ? '<img class="photo-big" src="' + esc(o.photo_link) + '"><br>' : '<a href="' + esc(o.photo_link) + '" target="_blank" rel="noopener">Open photo link</a><br>') +
+      (o.photo_approved ? '<span class="green">Approved by the customer</span>' : '<span class="muted">Waiting for customer approval</span>') : '<p class="muted">No photo yet. The florist adds a photo of the finished bouquet; the customer must approve it before the courier takes the order.</p>') +
+    (canPhoto ? '<div class="form-grid" style="margin-top:10px"><div><label>Photo file</label><input type="file" id="ph-file" accept="image/*"></div><div><label>or photo link</label><input id="ph-link" placeholder="https://..."></div></div><button id="ph-save" style="margin-top:8px">Attach photo</button>' : "") +
+    '<div class="error" id="m-err"></div><div class="actions"><button id="m-close">Close</button>' + (o.next_status ? '<button class="primary" id="m-adv">' + (o.next_status === "Photo approved" ? "Customer approved the photo" : "Next: " + esc(o.next_status)) + "</button>" : "") + "</div>", true);
+  $("#m-close").addEventListener("click", closeModal);
+  if ($("#m-adv")) $("#m-adv").addEventListener("click", async () => {
+    try { await advance(id); } catch (e) { $("#m-err").textContent = e.message; }
+  });
+  if ($("#ph-save")) $("#ph-save").addEventListener("click", async () => {
+    const file = $("#ph-file").files[0];
+    try {
+      if (file) {
+        const data = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = rej; fr.readAsDataURL(file); });
+        await post("/orders/" + id + "/photo", { filename: file.name, data });
+      } else {
+        await post("/orders/" + id + "/photo", { link: $("#ph-link").value });
+      }
+      toast("Photo attached to " + id);
+      await loadOrders();
+      openOrder(id);
+    } catch (e) { $("#m-err").textContent = e.message; }
+  });
+}
+
+async function openNewOrder() {
+  const cat = (await api("/catalog")).products;
+  const d = new Date(Date.now() + 86400000);
+  d.setHours(12, 0, 0, 0);
+  const local = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  openModal('<h2>New order</h2><div class="form-grid">' +
+    '<div><label>Customer name</label><input id="n-name"></div><div><label>Phone</label><input id="n-phone" placeholder="+7 777 000 00 00"></div>' +
+    '<div><label>Channel</label><select id="n-channel"><option>Instagram</option><option>WhatsApp</option><option>TikTok</option><option>Walk-in</option></select></div>' +
+    '<div><label>Bouquet</label><select id="n-prod">' + cat.map((p) => '<option value="' + p.product_id + '" data-price="' + p.price + '">' + esc(p.name) + " (" + num(p.price) + " ₸)</option>").join("") + "</select></div>" +
+    '<div><label>Quantity</label><input id="n-qty" type="number" min="1" max="20" value="1"></div><div><label>Amount</label><input id="n-amount" disabled></div>' +
+    '<div class="full"><label>Address</label><input id="n-addr"></div><div class="full"><label>Delivery date and time</label><input id="n-slot" type="datetime-local" value="' + local + '"></div></div>' +
+    '<div class="error" id="m-err"></div><div class="actions"><button id="m-close">Cancel</button><button class="primary" id="n-save">Create order</button></div>');
+  const upd = () => { const p = $("#n-prod").selectedOptions[0]; $("#n-amount").value = num(Number(p.dataset.price) * Number($("#n-qty").value || 1)) + " ₸"; };
+  $("#n-prod").addEventListener("input", upd); $("#n-qty").addEventListener("input", upd); upd();
+  $("#m-close").addEventListener("click", closeModal);
+  $("#n-save").addEventListener("click", async () => {
+    try {
+      const o = await post("/orders", { customer_name: $("#n-name").value, phone: $("#n-phone").value, channel: $("#n-channel").value, product_id: $("#n-prod").value, quantity: $("#n-qty").value, address: $("#n-addr").value, delivery_slot: $("#n-slot").value });
+      closeModal();
+      toast("Order " + o.order_id + " created. Price filled in from the catalog.");
+      orderFilter = { q: "", status: "active", channel: "", late: false };
+      renderOrders();
+    } catch (e) { $("#m-err").textContent = e.message; }
+  });
+}
+
+/* ------------------------------------------------------------ catalog */
+async function renderCatalog() {
+  const r = await api("/catalog");
+  const colors = ["#F7C8D3", "#FBD9C2", "#E9A0B0", "#F2B2C2", "#CFC3E3", "#E7C4E0", "#A9B7C6", "#D9818D", "#E9D49C", "#B46A72", "#D8C7A8", "#A8B58A"];
+  view.innerHTML = "<h1>Catalog</h1>" +
+    '<p class="sub">Every bouquet has a real photo, a fixed number of stems and a price. The order form takes the price from here, so the composition cannot change without the customer knowing.</p>' +
+    '<div class="grid catalog">' + r.products.map((p, i) =>
+      '<div class="card bq" style="padding:0;overflow:hidden"><img src="' + bqImg(p.product_id) + '" alt="" style="width:100%;aspect-ratio:1;object-fit:cover;display:block"><div style="padding:16px 20px 20px"><h3>' + esc(p.name) + "</h3><p>" + esc(p.composition) + '</p><p class="muted small">' + p.stems + ' stems</p><div class="price">' + num(p.price) + " ₸</div></div></div>").join("") + "</div>";
+}
+
+/* ------------------------------------------------------------ SQL */
+async function renderSql() {
+  const r = await api("/sql");
+  const table = (cols, rows) => '<table><tr>' + cols.map((c) => "<th>" + esc(c) + "</th>").join("") + "</tr>" + rows.map((x) => "<tr>" + cols.map((c) => "<td>" + esc(x[c]) + "</td>").join("") + "</tr>").join("") + "</table>";
+  view.innerHTML = "<h1>SQL analysis</h1>" +
+    '<p class="sub">Six business questions answered with SQL on the order database (SQLite). The queries run live when this page opens.</p>' +
+    r.queries.map((q) => '<div class="card" style="margin-bottom:14px"><h2>' + esc(q.title) + '</h2><p class="muted small">' + esc(q.business) + "</p><pre class=\"sql\">" + esc(q.sql) + "</pre>" + table(q.columns, q.rows) + '<div class="q-concl">' + esc(q.conclusion) + "</div></div>").join("") +
+    '<div class="card"><h2>Try your own query</h2><p class="muted small">Only SELECT is allowed. Tables: orders, customers, products, status_log, reviews. View: v_orders.</p><textarea id="sql-box" rows="4">SELECT status, COUNT(*) AS orders FROM orders GROUP BY status;</textarea><div style="margin:8px 0"><button class="primary" id="sql-run">Run</button></div><div id="sql-out"></div></div>';
+  $("#sql-run").addEventListener("click", async () => {
+    try {
+      const x = await post("/sql/run", { sql: $("#sql-box").value });
+      $("#sql-out").innerHTML = x.rows.length ? table(x.columns, x.rows) : '<p class="muted">No rows.</p>';
+    } catch (e) { $("#sql-out").innerHTML = '<div class="error">' + esc(e.message) + "</div>"; }
+  });
+}
+
+/* ------------------------------------------------------------ AI review analysis */
+async function renderReviews() {
+  const r = await api("/reviews");
+  const s = r.summary, t = r.test;
+  const sent = (x) => '<span class="' + (x === "positive" ? "sent-pos" : x === "negative" ? "sent-neg" : "sent-unk") + '">' + esc(x) + "</span>";
+  const themeItems = Object.keys(s.negative_theme_count).map((k) => ({ label: THEME_NAMES[k] || k, n: s.negative_theme_count[k] }));
+  view.innerHTML = "<h1>Review AI</h1>" +
+    '<p class="sub">Sentiment and topic analysis of the public 2GIS reviews of Florette. A small rule-based language tool (Russian, Kazakh and English word lists) sorts each review. The owner reads the result and decides what to do.</p>' +
+    '<div class="grid kpis" style="grid-template-columns:repeat(4,1fr)">' +
+    '<div class="card kpi"><div class="label">Reviews analysed</div><div class="value">' + s.total + '</div><div class="hint">' + s.old_total + " before 5 Dec + " + (s.total - s.old_total) + " new</div></div>" +
+    '<div class="card kpi bad"><div class="label">Negative (first ' + s.old_total + ")</div><div class=\"value\">" + s.old_negative + " of " + s.old_total + '</div><div class="hint">' + Math.round(100 * s.old_negative / s.old_total) + " % negative</div></div>" +
+    '<div class="card kpi"><div class="label">Test on another shop</div><div class="value">' + t.accuracy + ' %</div><div class="hint">' + t.correct + " of " + t.total + " reviews correct</div></div>" +
+    '<div class="card kpi bad"><div class="label">Need a human check</div><div class="value">' + s.flagged + '</div><div class="hint">copied text / review burst</div></div></div>' +
+    '<div class="note">On the ' + s.total + ' Florette reviews the program is right in ' + s.sentiment_correct + " cases (" + s.sentiment_accuracy + " %). This number is too good: we wrote the word lists after reading these same reviews. The fair test is the other shop (911 Flowers, " + t.total + " reviews the program had not seen): " + t.accuracy + " % correct.</div>" +
+    '<div class="grid two"><div class="card"><h2>What negative reviews complain about</h2>' + barList(themeItems, "label", "n", num, "rose") + '<p class="muted small">Topics found by the AI in the ' + s.manual_negative + ' negative reviews. One review can have several topics.</p></div>' +
+    '<div class="card"><h2>Where the AI is wrong</h2><p class="muted small">Test on 911 Flowers: it found ' + t.negative_found + " of " + t.manual_negative + " negative reviews. Kazakh: " + t.kazakh_correct + " of " + t.kazakh_total + " correct. All " + t.errors.length + " mistakes are reviews it could not classify:</p><table>" +
+    t.errors.map((e) => "<tr><td>" + esc(e.lang) + "</td><td>" + esc(e.text.slice(0, 70)) + '</td><td class="muted">human: ' + esc(e.manual_sentiment) + ", AI: " + esc(e.ai_sentiment) + "</td></tr>").join("") + "</table></div></div>" +
+    '<div class="card" style="margin-bottom:14px"><h2>Reviews of Florette</h2><div class="toolbar" style="margin-bottom:6px"><label style="color:inherit"><input type="checkbox" id="only-old"> Only the ' + s.old_total + " reviews that existed on 3 Dec 2026</label></div><div id=\"rev-table\"></div></div>" +
+    '<div class="note blue"><b>Human in the loop.</b> The AI only sorts and counts. Flagged reviews (copied text, many reviews on one day, not verified) are shown to the owner as "check this", they are not deleted or judged by the program. The owner decides about refunds, staff training and answers to customers.</div>';
+  const draw = () => {
+    const only = $("#only-old").checked;
+    const list = r.reviews.filter((x) => !only || x.date < "2026-12-01");
+    $("#rev-table").innerHTML = "<table><tr><th>#</th><th>Date</th><th>Review (translated)</th><th>Human</th><th>AI</th><th></th><th>AI topics</th><th>Check</th></tr>" + list.map((x) =>
+      "<tr><td>" + x.id + "</td><td>" + esc(x.date) + (x.verified ? '<div class="green small">verified</div>' : "") + "</td><td style=\"max-width:340px\">" + esc(x.text_en) + "<details><summary>original (" + esc(x.lang) + ")</summary>" + esc(x.text) + "</details></td><td>" + sent(x.manual_sentiment) + "</td><td>" + sent(x.ai_sentiment) + "</td><td>" + (x.sentiment_match ? '<span class="ok">&#10003;</span>' : '<span class="no">&#10007;</span>') + "</td><td>" +
+      x.ai_themes.map((k) => '<span class="chip">' + esc(THEME_NAMES[k] || k) + "</span>").join("") + "</td><td>" + x.flags.map((f) => '<span class="flag">' + esc(f) + "</span>").join("") + "</td></tr>").join("") + "</table>";
+  };
+  $("#only-old").addEventListener("input", draw);
+  draw();
+}
+
+route();

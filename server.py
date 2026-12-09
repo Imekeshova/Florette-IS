@@ -1,0 +1,540 @@
+"""Florette IS: a small web system for order handling (prototype).
+
+Run:   python3 server.py        then open http://127.0.0.1:8081
+Needs only Python 3.8+ (no extra libraries). Data is stored in florette.db (SQLite).
+All historical orders are simulated for the course project.
+"""
+import base64
+import datetime as dt
+import json
+import math
+import os
+import re
+import sqlite3
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+import sentiment
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DB = os.path.join(HERE, "florette.db")
+STATIC = os.path.join(HERE, "static")
+UPLOADS = os.path.join(HERE, "uploads")
+STATUSES = ["New", "Paid", "Being made", "Photo approved", "Picked up", "Delivered"]
+CHANNELS = ["Instagram", "WhatsApp", "TikTok", "Walk-in"]
+FMT = "%Y-%m-%d %H:%M"
+PEAK_DAYS = ("2026-02-13", "2026-02-14", "2026-02-15", "2026-03-06", "2026-03-07", "2026-03-08")
+
+# ------------------------------------------------------------------ SQL page
+QUERIES = [
+    {"id": "q1", "title": "Q1. What share of deliveries is late?",
+     "business": "Part 1 problem: late delivery. How big is it in our data?",
+     "sql": """SELECT COUNT(*) AS delivered_orders,
+       SUM(CASE WHEN on_time = 'no' THEN 1 ELSE 0 END) AS late_orders,
+       ROUND(100.0 * SUM(CASE WHEN on_time = 'no' THEN 1 ELSE 0 END) / COUNT(*), 1) AS late_percent
+FROM v_orders
+WHERE status = 'Delivered' AND is_demo = 0;"""},
+    {"id": "q2", "title": "Q2. Which sales channel brings the most revenue?",
+     "business": "Where should the shop put its effort: Instagram, WhatsApp, TikTok or the shop itself?",
+     "sql": """SELECT channel,
+       COUNT(*) AS orders,
+       SUM(amount) AS revenue_kzt,
+       ROUND(100.0 * SUM(amount) / (SELECT SUM(amount) FROM orders WHERE is_demo = 0), 1) AS share_percent
+FROM orders
+WHERE is_demo = 0
+GROUP BY channel
+ORDER BY revenue_kzt DESC;"""},
+    {"id": "q3", "title": "Q3. Which 5 bouquets sell best? (JOIN with the catalog)",
+     "business": "What should the florists keep in stock? Stems come from the catalog table.",
+     "sql": """SELECT p.name AS bouquet,
+       SUM(o.quantity) AS units_sold,
+       SUM(o.quantity * p.stems) AS stems_needed,
+       SUM(o.amount) AS revenue_kzt
+FROM orders o
+JOIN products p ON p.product_id = o.product_id
+WHERE o.is_demo = 0
+GROUP BY p.product_id
+ORDER BY units_sold DESC
+LIMIT 5;"""},
+    {"id": "q4", "title": "Q4. How many customers order again?",
+     "business": "Customer intimacy strategy (Part 1): do customers come back? Customers are matched by phone number.",
+     "sql": """SELECT COUNT(*) AS customers,
+       SUM(CASE WHEN n >= 2 THEN 1 ELSE 0 END) AS repeat_customers,
+       ROUND(100.0 * SUM(CASE WHEN n >= 2 THEN 1 ELSE 0 END) / COUNT(*), 1) AS repeat_percent
+FROM (SELECT c.phone, COUNT(*) AS n
+      FROM orders o JOIN customers c ON c.customer_id = o.customer_id
+      WHERE o.is_demo = 0
+      GROUP BY c.phone);"""},
+    {"id": "q5", "title": "Q5. On which weekdays are the most deliveries?",
+     "business": "How should courier shifts be planned during the week?",
+     "sql": """SELECT CASE strftime('%w', delivery_slot)
+         WHEN '1' THEN 'Mon' WHEN '2' THEN 'Tue' WHEN '3' THEN 'Wed' WHEN '4' THEN 'Thu'
+         WHEN '5' THEN 'Fri' WHEN '6' THEN 'Sat' ELSE 'Sun' END AS weekday,
+       COUNT(*) AS orders
+FROM orders
+WHERE is_demo = 0
+GROUP BY strftime('%w', delivery_slot)
+ORDER BY (CAST(strftime('%w', delivery_slot) AS INTEGER) + 6) % 7;"""},
+    {"id": "q6", "title": "Q6. Are deliveries later on holiday days?",
+     "business": "Supports decision 1 (couriers). Holiday period = 13-15 Feb and 6-8 Mar.",
+     "sql": """SELECT CASE WHEN date(delivery_slot) IN ('2026-02-13','2026-02-14','2026-02-15',
+                                 '2026-03-06','2026-03-07','2026-03-08')
+            THEN 'Holiday period' ELSE 'Normal days' END AS day_type,
+       COUNT(*) AS orders,
+       SUM(CASE WHEN on_time = 'no' THEN 1 ELSE 0 END) AS late_orders,
+       ROUND(100.0 * SUM(CASE WHEN on_time = 'no' THEN 1 ELSE 0 END) / COUNT(*), 1) AS late_percent
+FROM v_orders
+WHERE status = 'Delivered' AND is_demo = 0
+GROUP BY day_type;"""},
+]
+
+
+def conclusion(qid, rows):
+    try:
+        if qid == "q1":
+            r = rows[0]
+            return "%s of %s deliveries were late (%s%%)." % (r["late_orders"], r["delivered_orders"], r["late_percent"])
+        if qid == "q2":
+            return "%s is the biggest channel with %s%% of revenue; %s is the smallest." % (
+                rows[0]["channel"], rows[0]["share_percent"], rows[-1]["channel"])
+        if qid == "q3":
+            return "%s sells best (%s units). The top 5 are all in the shop's catalog, so stems per bouquet are known." % (
+                rows[0]["bouquet"], rows[0]["units_sold"])
+        if qid == "q4":
+            r = rows[0]
+            return "%s of %s customers (%s%%) ordered more than once." % (r["repeat_customers"], r["customers"], r["repeat_percent"])
+        if qid == "q5":
+            best = max(rows, key=lambda x: x["orders"])
+            return "%s is the busiest weekday (%s orders)." % (best["weekday"], best["orders"])
+        if qid == "q6":
+            d = {r["day_type"]: r for r in rows}
+            return "Holiday period: %s%% late, normal days: %s%% late." % (
+                d["Holiday period"]["late_percent"], d["Normal days"]["late_percent"])
+    except Exception:  # noqa
+        return ""
+    return ""
+
+
+# ------------------------------------------------------------------ helpers
+def conn():
+    c = sqlite3.connect(DB)
+    c.row_factory = sqlite3.Row
+    return c
+
+
+def ro_conn():
+    c = sqlite3.connect("file:%s?mode=ro" % DB.replace("\\", "/"), uri=True)
+    c.row_factory = sqlite3.Row
+    return c
+
+
+def now_s():
+    return dt.datetime.now().strftime(FMT)
+
+
+def rows(c, sql, args=()):
+    return [dict(r) for r in c.execute(sql, args).fetchall()]
+
+
+class ApiError(Exception):
+    def __init__(self, msg, code=400):
+        Exception.__init__(self, msg)
+        self.code = code
+
+
+def run_select(sql):
+    s = sql.strip().rstrip(";").strip()
+    if not re.match(r"^(select|with)\b", s, re.I) or ";" in s:
+        raise ApiError("Only one SELECT query is allowed.")
+    c = ro_conn()
+    try:
+        cur = c.execute(s)
+        cols = [d[0] for d in cur.description]
+        data = [dict(zip(cols, r)) for r in cur.fetchmany(300)]
+        return cols, data
+    except sqlite3.Error as e:
+        raise ApiError("SQL error: %s" % e)
+    finally:
+        c.close()
+
+
+# ------------------------------------------------------------------ API
+def api_dashboard():
+    c = conn()
+    k = rows(c, """SELECT COUNT(*) AS orders, SUM(amount) AS revenue, ROUND(AVG(amount)) AS avg_order,
+                          SUM(on_time='yes') AS on_time, SUM(on_time='no') AS late,
+                          ROUND(AVG(rating),2) AS avg_rating, COUNT(rating) AS rated
+                   FROM v_orders WHERE status='Delivered'""")[0]
+    dur = rows(c, """SELECT ROUND(AVG((julianday(delivered_at)-julianday(picked_up_at))*1440)) AS m
+                     FROM orders WHERE status='Delivered'""")[0]["m"]
+    rep = rows(c, """SELECT COUNT(*) AS customers, SUM(n>=2) AS repeat FROM
+                     (SELECT c.phone, COUNT(*) AS n FROM orders o JOIN customers c ON c.customer_id=o.customer_id
+                      WHERE o.status='Delivered' GROUP BY c.phone)""")[0]
+    channels = rows(c, """SELECT channel, SUM(amount) AS revenue, COUNT(*) AS orders FROM orders
+                          WHERE status='Delivered' GROUP BY channel ORDER BY revenue DESC""")
+    daily = rows(c, """SELECT date(delivery_slot) AS day, COUNT(*) AS orders,
+                              SUM(CASE WHEN on_time='no' THEN 1 ELSE 0 END) AS late
+                       FROM v_orders WHERE status='Delivered' GROUP BY date(delivery_slot) ORDER BY day""")
+    top = rows(c, """SELECT p.name AS bouquet, SUM(o.quantity) AS units FROM orders o JOIN products p USING(product_id)
+                     WHERE o.status='Delivered' GROUP BY p.product_id ORDER BY units DESC LIMIT 6""")
+    active = rows(c, """SELECT order_id, customer_name, bouquet, product_id, status, delivery_slot FROM v_orders
+                        WHERE status != 'Delivered' ORDER BY delivery_slot""")
+    n = now_s()
+    for a in active:
+        a["overdue"] = a["delivery_slot"] < n
+    c.close()
+    done = (k["on_time"] or 0) + (k["late"] or 0)
+    return {
+        "kpi": {
+            "orders": k["orders"], "revenue": k["revenue"] or 0, "avg_order": k["avg_order"],
+            "on_time_percent": round(100.0 * (k["on_time"] or 0) / done, 1) if done else None,
+            "late_orders": k["late"] or 0,
+            "avg_delivery_min": dur,
+            "repeat_percent": round(100.0 * (rep["repeat"] or 0) / rep["customers"], 1) if rep["customers"] else None,
+            "avg_rating": k["avg_rating"], "rated": k["rated"],
+        },
+        "channels": channels, "daily": daily, "top": top, "active": active, "peak_days": list(PEAK_DAYS),
+    }
+
+
+def api_orders(qs):
+    where, args = ["1=1"], []
+    st = qs.get("status", [""])[0]
+    if st == "active":
+        where.append("status != 'Delivered'")
+    elif st:
+        where.append("status = ?")
+        args.append(st)
+    ch = qs.get("channel", [""])[0]
+    if ch:
+        where.append("channel = ?")
+        args.append(ch)
+    q = qs.get("q", [""])[0].strip()
+    if q:
+        where.append("(order_id LIKE ? OR customer_name LIKE ? OR phone LIKE ? OR bouquet LIKE ?)")
+        args += ["%" + q + "%"] * 4
+    late = qs.get("late", [""])[0]
+    if late == "1":
+        where.append("on_time = 'no'")
+    c = conn()
+    data = rows(c, """SELECT order_id, customer_name, phone, bouquet, quantity, amount, channel, address, created_at,
+                             delivery_slot, status, picked_up_at, delivered_at, on_time, photo_link, photo_approved,
+                             rating, is_demo
+                      FROM v_orders WHERE %s
+                      ORDER BY (status = 'Delivered'), CASE WHEN status='Delivered' THEN created_at END DESC,
+                               delivery_slot LIMIT 400""" % " AND ".join(where), args)
+    total = c.execute("SELECT COUNT(*) FROM orders").fetchone()[0]
+    c.close()
+    n = now_s()
+    for d in data:
+        d["overdue"] = d["status"] != "Delivered" and d["delivery_slot"] < n
+        d["next_status"] = STATUSES[STATUSES.index(d["status"]) + 1] if d["status"] != "Delivered" else None
+    return {"orders": data, "total_in_db": total}
+
+
+def api_order(order_id):
+    c = conn()
+    o = rows(c, "SELECT * FROM v_orders WHERE order_id = ?", (order_id,))
+    if not o:
+        c.close()
+        raise ApiError("Order not found", 404)
+    log = rows(c, "SELECT status, changed_at FROM status_log WHERE order_id = ? ORDER BY log_id", (order_id,))
+    c.close()
+    o = o[0]
+    o["log"] = log
+    o["next_status"] = STATUSES[STATUSES.index(o["status"]) + 1] if o["status"] != "Delivered" else None
+    return o
+
+
+def api_create_order(body):
+    name = (body.get("customer_name") or "").strip()
+    phone = re.sub(r"[^\d+]", "", body.get("phone") or "")
+    channel = body.get("channel")
+    address = (body.get("address") or "").strip()
+    slot = (body.get("delivery_slot") or "").replace("T", " ")[:16]
+    try:
+        pid = int(body.get("product_id"))
+        qty = int(body.get("quantity") or 1)
+        dt.datetime.strptime(slot, FMT)
+    except (TypeError, ValueError):
+        raise ApiError("Check the bouquet, quantity and delivery time.")
+    if len(name) < 2:
+        raise ApiError("Customer name is required.")
+    if len(re.sub(r"\D", "", phone)) < 10:
+        raise ApiError("Phone number must have at least 10 digits.")
+    if channel not in CHANNELS:
+        raise ApiError("Choose a channel.")
+    if len(address) < 3:
+        raise ApiError("Address is required.")
+    if not 1 <= qty <= 20:
+        raise ApiError("Quantity must be from 1 to 20.")
+    c = conn()
+    p = c.execute("SELECT * FROM products WHERE product_id = ?", (pid,)).fetchone()
+    if not p:
+        c.close()
+        raise ApiError("Unknown bouquet.")
+    cust = c.execute("SELECT customer_id FROM customers WHERE phone = ?", (phone,)).fetchone()
+    if cust:
+        cid = cust["customer_id"]
+    else:
+        cid = c.execute("INSERT INTO customers (name, phone, first_channel, created_at) VALUES (?,?,?,?)",
+                        (name, phone, channel, now_s())).lastrowid
+    last = c.execute("SELECT MAX(CAST(substr(order_id, 4) AS INTEGER)) FROM orders").fetchone()[0] or 0
+    oid = "FL-%04d" % (last + 1)
+    c.execute("""INSERT INTO orders (order_id, customer_id, product_id, quantity, channel, amount, address, created_at,
+                                     delivery_slot, status, photo_approved, is_demo)
+                 VALUES (?,?,?,?,?,?,?,?,?,?,0,1)""",
+              (oid, cid, pid, qty, channel, p["price"] * qty, address, now_s(), slot, "New"))
+    c.execute("INSERT INTO status_log (order_id, status, changed_at) VALUES (?,?,?)", (oid, "New", now_s()))
+    c.commit()
+    c.close()
+    return api_order(oid)
+
+
+def api_advance(order_id):
+    c = conn()
+    o = c.execute("SELECT * FROM orders WHERE order_id = ?", (order_id,)).fetchone()
+    if not o:
+        c.close()
+        raise ApiError("Order not found", 404)
+    if o["status"] == "Delivered":
+        c.close()
+        raise ApiError("This order is already delivered.")
+    nxt = STATUSES[STATUSES.index(o["status"]) + 1]
+    t = now_s()
+    if nxt == "Photo approved":
+        if not o["photo_link"]:
+            c.close()
+            raise ApiError("Attach the photo of the finished bouquet first. The customer must approve it.")
+        c.execute("UPDATE orders SET photo_approved = 1 WHERE order_id = ?", (order_id,))
+    if nxt == "Picked up":
+        if not o["photo_approved"]:
+            c.close()
+            raise ApiError("The courier cannot take the order before the customer approves the photo.")
+        c.execute("UPDATE orders SET picked_up_at = ? WHERE order_id = ?", (t, order_id))
+    if nxt == "Delivered":
+        c.execute("UPDATE orders SET delivered_at = ? WHERE order_id = ?", (t, order_id))
+    c.execute("UPDATE orders SET status = ? WHERE order_id = ?", (nxt, order_id))
+    c.execute("INSERT INTO status_log (order_id, status, changed_at) VALUES (?,?,?)", (order_id, nxt, t))
+    c.commit()
+    c.close()
+    return api_order(order_id)
+
+
+def api_photo(order_id, body):
+    c = conn()
+    o = c.execute("SELECT * FROM orders WHERE order_id = ?", (order_id,)).fetchone()
+    if not o:
+        c.close()
+        raise ApiError("Order not found", 404)
+    if o["status"] in ("Picked up", "Delivered"):
+        c.close()
+        raise ApiError("The order is already dispatched.")
+    link = (body.get("link") or "").strip()
+    if body.get("data"):
+        ext = os.path.splitext(body.get("filename") or "")[1].lower()
+        if ext not in (".jpg", ".jpeg", ".png", ".webp"):
+            c.close()
+            raise ApiError("Use a JPG, PNG or WEBP photo.")
+        try:
+            raw = base64.b64decode(body["data"].split(",")[-1])
+        except Exception:  # noqa
+            c.close()
+            raise ApiError("Could not read the photo.")
+        if len(raw) > 4 * 1024 * 1024:
+            c.close()
+            raise ApiError("The photo is larger than 4 MB.")
+        os.makedirs(UPLOADS, exist_ok=True)
+        fname = "%s_%s%s" % (order_id, dt.datetime.now().strftime("%H%M%S"), ext)
+        with open(os.path.join(UPLOADS, fname), "wb") as fh:
+            fh.write(raw)
+        link = "/uploads/" + fname
+    if not link:
+        c.close()
+        raise ApiError("Add a photo file or a link.")
+    if not re.match(r"^(https?://|/uploads/)", link):
+        c.close()
+        raise ApiError("The link must start with http:// or https://")
+    c.execute("UPDATE orders SET photo_link = ?, photo_approved = 0 WHERE order_id = ?", (link, order_id))
+    c.commit()
+    c.close()
+    return api_order(order_id)
+
+
+def api_catalog():
+    c = conn()
+    data = rows(c, "SELECT * FROM products ORDER BY price")
+    c.close()
+    return {"products": data}
+
+
+def api_sql():
+    out = []
+    for q in QUERIES:
+        cols, data = run_select(q["sql"])
+        out.append(dict(q, columns=cols, rows=data, conclusion=conclusion(q["id"], data)))
+    return {"queries": out}
+
+
+def api_reviews():
+    c = conn()
+    revs = rows(c, "SELECT review_id AS id, review_date AS date, author, verified, lang, text, text_en, "
+                   "manual_sentiment, manual_themes FROM reviews ORDER BY review_date, review_id")
+    c.close()
+    for r in revs:
+        r["manual_themes"] = json.loads(r["manual_themes"])
+        r["verified"] = bool(r["verified"])
+    res = sentiment.analyse(revs)
+    res["test"] = sentiment.analyse_test()
+    return res
+
+
+def api_decision_couriers(qs):
+    day = qs.get("date", ["2026-03-08"])[0]
+    per_courier = int(qs.get("capacity", ["3"])[0] or 3)
+    c = conn()
+    data = rows(c, """SELECT CAST(substr(delivery_slot, 12, 2) AS INTEGER) AS hour, COUNT(*) AS orders
+                      FROM orders WHERE date(delivery_slot) = ? AND is_demo = 0 GROUP BY hour ORDER BY hour""", (day,))
+    c.close()
+    blocks = {}
+    for r in data:
+        b = r["hour"] // 2 * 2
+        blocks[b] = blocks.get(b, 0) + r["orders"]
+    total = sum(blocks.values())
+    peak = max(blocks.values()) if blocks else 0
+    return {"date": day, "total_orders": total, "capacity": per_courier,
+            "blocks": [{"from": "%02d:00" % b, "to": "%02d:00" % (b + 2), "orders": n} for b, n in sorted(blocks.items())],
+            "peak_block_orders": peak, "couriers_needed": math.ceil(peak / per_courier) if peak else 0}
+
+
+def api_decision_purchase(qs):
+    peak = qs.get("peak", ["2026-03-08"])[0]
+    growth = float(qs.get("growth", ["10"])[0])
+    safety = float(qs.get("safety", ["10"])[0])
+    c = conn()
+    data = rows(c, """SELECT p.name AS bouquet, SUM(o.quantity) AS units, SUM(o.quantity * p.stems) AS stems
+                      FROM orders o JOIN products p USING(product_id)
+                      WHERE date(o.delivery_slot) = ? AND o.is_demo = 0 GROUP BY p.product_id ORDER BY stems DESC""", (peak,))
+    c.close()
+    factor = (1 + growth / 100.0) * (1 + safety / 100.0)
+    for r in data:
+        r["recommended_units"] = math.ceil(r["units"] * factor)
+        r["recommended_stems"] = math.ceil(r["stems"] * factor)
+    return {"peak": peak, "growth": growth, "safety": safety, "factor": round(factor, 3), "rows": data,
+            "total_stems": sum(r["stems"] for r in data),
+            "recommended_stems": sum(r["recommended_stems"] for r in data)}
+
+
+# ------------------------------------------------------------------ HTTP
+class Handler(BaseHTTPRequestHandler):
+    server_version = "FloretteIS/1.0"
+
+    def log_message(self, fmt, *args):  # quieter console
+        sys.stderr.write("  %s\n" % (fmt % args))
+
+    def send_json(self, obj, code=200):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_file(self, path):
+        real = os.path.realpath(path)
+        allowed = (os.path.realpath(STATIC), os.path.realpath(UPLOADS))
+        if not any(real.startswith(a + os.sep) for a in allowed) or not os.path.isfile(real):
+            self.send_json({"error": "Not found"}, 404)
+            return
+        ext = os.path.splitext(real)[1].lower()
+        ctype = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
+                 ".js": "application/javascript; charset=utf-8", ".png": "image/png", ".jpg": "image/jpeg",
+                 ".jpeg": "image/jpeg", ".webp": "image/webp", ".svg": "image/svg+xml"}.get(ext, "application/octet-stream")
+        with open(real, "rb") as fh:
+            body = fh.read()
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def route(self, method):
+        u = urlparse(self.path)
+        p, qs = u.path, parse_qs(u.query)
+        body = {}
+        if method == "POST":
+            n = int(self.headers.get("Content-Length") or 0)
+            if n > 6 * 1024 * 1024:
+                raise ApiError("Request is too large.")
+            raw = self.rfile.read(n) if n else b"{}"
+            body = json.loads(raw.decode("utf-8") or "{}")
+        if method == "GET":
+            if p in ("/", "/index.html"):
+                return self.send_file(os.path.join(STATIC, "index.html"))
+            if p.startswith("/static/"):
+                return self.send_file(os.path.join(STATIC, p[len("/static/"):]))
+            if p.startswith("/uploads/"):
+                return self.send_file(os.path.join(UPLOADS, p[len("/uploads/"):]))
+            if p == "/api/dashboard":
+                return self.send_json(api_dashboard())
+            if p == "/api/orders":
+                return self.send_json(api_orders(qs))
+            m = re.match(r"^/api/orders/(FL-\d+)$", p)
+            if m:
+                return self.send_json(api_order(m.group(1)))
+            if p == "/api/catalog":
+                return self.send_json(api_catalog())
+            if p == "/api/sql":
+                return self.send_json(api_sql())
+            if p == "/api/reviews":
+                return self.send_json(api_reviews())
+            if p == "/api/decision/couriers":
+                return self.send_json(api_decision_couriers(qs))
+            if p == "/api/decision/purchase":
+                return self.send_json(api_decision_purchase(qs))
+        else:
+            if p == "/api/orders":
+                return self.send_json(api_create_order(body), 201)
+            m = re.match(r"^/api/orders/(FL-\d+)/(advance|photo)$", p)
+            if m:
+                if m.group(2) == "advance":
+                    return self.send_json(api_advance(m.group(1)))
+                return self.send_json(api_photo(m.group(1), body))
+            if p == "/api/sql/run":
+                cols, data = run_select(body.get("sql") or "")
+                return self.send_json({"columns": cols, "rows": data})
+        self.send_json({"error": "Not found"}, 404)
+
+    def handle_any(self, method):
+        try:
+            self.route(method)
+        except ApiError as e:
+            self.send_json({"error": str(e)}, e.code)
+        except Exception as e:  # noqa
+            self.send_json({"error": "Server error: %s" % e}, 500)
+
+    def do_GET(self):
+        self.handle_any("GET")
+
+    def do_POST(self):
+        self.handle_any("POST")
+
+
+def main():
+    if not os.path.exists(DB):
+        import seed
+        seed.build()
+    port = int(os.environ.get("PORT") or (sys.argv[1] if len(sys.argv) > 1 else 8081))
+    srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    print("Florette IS is running: http://127.0.0.1:%d   (stop with Ctrl+C)" % port)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        print("\nStopped.")
+
+
+if __name__ == "__main__":
+    main()
