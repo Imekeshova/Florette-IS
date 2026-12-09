@@ -58,6 +58,7 @@ const routes = { home: renderHome, dashboard: renderDashboard, orders: renderOrd
 function route() {
   const name = (location.hash || "#home").slice(1);
   const fn = routes[name] || renderHome;
+  document.body.dataset.page = routes[name] ? name : "home";
   document.querySelectorAll("#tabs a").forEach((a) => a.classList.toggle("on", a.dataset.tab === name));
   closeModal();
   view.innerHTML = '<p class="muted">Loading...</p>';
@@ -103,24 +104,76 @@ function daysChart(daily, peaks) {
   return '<svg class="chart-days" viewBox="0 0 ' + w + " " + h + '" preserveAspectRatio="none">' + svg + "</svg>";
 }
 
+/* small animated helpers */
+function sparkline(values, color) {
+  const v = values.filter((x) => x != null);
+  if (v.length < 2) return "";
+  const w = 120, h = 34, min = Math.min.apply(null, v), max = Math.max.apply(null, v), span = (max - min) || 1;
+  const pts = v.map((x, i) => [(i / (v.length - 1)) * w, h - 3 - ((x - min) / span) * (h - 8)]);
+  const line = pts.map((p) => p[0].toFixed(1) + "," + p[1].toFixed(1)).join(" ");
+  return '<svg class="spark" viewBox="0 0 ' + w + " " + h + '" preserveAspectRatio="none"><polyline points="0,' + h + " " + line + " " + w + "," + h + '" fill="' + color + '" opacity=".16" stroke="none"/><polyline class="draw" points="' + line + '" fill="none" stroke="' + color + '" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+}
+function weeklyChart(weekly) {
+  if (!weekly.length) return '<p class="muted">No data for this period.</p>';
+  const w = 1100, h = 220, padL = 60, padB = 28, padT = 14;
+  const max = Math.max.apply(null, weekly.map((x) => x.revenue)) * 1.12;
+  const step = weekly.length > 1 ? (w - padL - 16) / (weekly.length - 1) : 0;
+  const pts = weekly.map((x, i) => [padL + i * step, padT + (h - padT - padB) * (1 - x.revenue / max)]);
+  const line = pts.map((p) => p[0].toFixed(1) + "," + p[1].toFixed(1)).join(" ");
+  let svg = '<defs><linearGradient id="wg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#B46A72" stop-opacity=".35"/><stop offset="1" stop-color="#B46A72" stop-opacity="0"/></linearGradient></defs>';
+  for (let g = 0; g <= 3; g++) {
+    const y = padT + (h - padT - padB) * g / 3;
+    svg += '<line x1="' + padL + '" x2="' + w + '" y1="' + y + '" y2="' + y + '" stroke="#2D3A47" stroke-opacity=".07"/><text x="' + (padL - 8) + '" y="' + (y + 4) + '" font-size="11" text-anchor="end" fill="#6E7884">' + Math.round(max * (1 - g / 3) / 1000) + "k</text>";
+  }
+  svg += '<polygon points="' + padL + "," + (h - padB) + " " + line + " " + pts[pts.length - 1][0].toFixed(1) + "," + (h - padB) + '" fill="url(#wg)"/>';
+  svg += '<polyline class="draw" points="' + line + '" fill="none" stroke="#B46A72" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>';
+  weekly.forEach((x, i) => {
+    const p = pts[i];
+    svg += '<g class="wpt"><circle cx="' + p[0].toFixed(1) + '" cy="' + p[1].toFixed(1) + '" r="5" fill="#fff" stroke="#B46A72" stroke-width="2.5"/>' +
+      '<rect x="' + (p[0] - 18).toFixed(1) + '" y="' + padT + '" width="36" height="' + (h - padT - padB) + '" fill="transparent"><title>Week of ' + x.week_start + ": " + kzt(x.revenue) + ", " + x.orders + " orders, " + x.on_time + "% on time</title></rect></g>";
+    if (i % 2 === 0 || weekly.length < 6) svg += '<text x="' + p[0].toFixed(1) + '" y="' + (h - 8) + '" font-size="11" text-anchor="middle" fill="#6E7884">' + x.week_start.slice(5).replace("-", ".") + "</text>";
+  });
+  return '<svg class="chart-week" viewBox="0 0 ' + w + " " + h + '">' + svg + "</svg>";
+}
+function countUp(root) {
+  root.querySelectorAll("[data-count]").forEach((el) => {
+    const target = Number(el.dataset.count), dec = Number(el.dataset.dec || 0), suf = el.dataset.suf || "";
+    const t0 = performance.now(), dur = 900;
+    (function tick(t) {
+      const k = Math.min(1, (t - t0) / dur), e = 1 - Math.pow(1 - k, 3);
+      el.textContent = (target * e).toLocaleString("en-US", { minimumFractionDigits: dec, maximumFractionDigits: dec }) + suf;
+      if (k < 1) requestAnimationFrame(tick);
+    })(t0);
+  });
+}
+function growBars(root) {
+  root.querySelectorAll(".bar > i").forEach((b) => { const w = b.style.width; b.style.width = "0"; requestAnimationFrame(() => requestAnimationFrame(() => { b.style.width = w; })); });
+}
+
+let dashPeriod = "all";
+
 async function renderDashboard() {
-  const d = await api("/dashboard");
-  const k = d.kpi;
-  const kpi = (label, value, hint, cls) => '<div class="card kpi ' + (cls || "") + '"><div class="label">' + label + '</div><div class="value">' + value + '</div><div class="hint">' + hint + "</div></div>";
+  const d = await api("/dashboard?period=" + dashPeriod);
+  const k = d.kpi, wk = d.weekly;
+  const col = (key) => wk.map((x) => x[key]);
+  const val = (n, dec, suf) => '<span data-count="' + (n == null ? 0 : n) + '" data-dec="' + (dec || 0) + '" data-suf="' + (suf || "") + '">0</span>';
+  const kpi = (label, value, hint, cls, spark) => '<div class="card kpi ' + (cls || "") + '"><div class="label">' + label + '</div><div class="value">' + value + '</div><div class="hint">' + hint + "</div>" + (spark || "") + "</div>";
   view.innerHTML =
-    "<h1>Business dashboard</h1>" +
-    '<p class="sub">All delivered orders (120 simulated orders, 13 Jan to 15 Mar 2026, plus orders created in this demo). Late = delivered after the chosen time slot.</p>' +
+    '<div class="dash-head"><div><h1>Business dashboard</h1>' +
+    '<p class="sub">' + esc(d.period_label) + ". Delivered orders from the order register. Late = delivered after the chosen time slot.</p></div>" +
+    '<div class="periods">' + d.periods.map((p) => '<button class="pchip' + (p.key === d.period ? " on" : "") + '" data-period="' + p.key + '">' + esc(p.label) + "</button>").join("") + "</div></div>" +
     '<div class="grid kpis">' +
-    kpi("Orders delivered", num(k.orders), "revenue " + kzt(k.revenue)) +
-    kpi("On-time delivery", k.on_time_percent + " %", num(k.late_orders) + " late orders", k.on_time_percent < 95 ? "bad" : "good") +
-    kpi("Delivery duration", k.avg_delivery_min + " min", "pick-up to delivery") +
-    kpi("Revenue / order", kzt(k.avg_order), "average order value") +
-    kpi("Repeat customers", k.repeat_percent + " %", "ordered 2+ times") +
-    kpi("Average rating", k.avg_rating, num(k.rated) + " rated orders") +
+    kpi("Orders delivered", val(k.orders), "revenue " + kzt(k.revenue), "", sparkline(col("orders"), "#B46A72")) +
+    kpi("On-time delivery", val(k.on_time_percent, 1, " %"), num(k.late_orders) + " late orders", k.on_time_percent < 95 ? "bad" : "good", sparkline(col("on_time"), "#8E4A55")) +
+    kpi("Delivery duration", val(k.avg_delivery_min, 0, " min"), "pick-up to delivery", "", sparkline(col("duration"), "#5F6F45")) +
+    kpi("Revenue / order", val(k.avg_order, 0, " ₸"), "average order value", "", sparkline(col("avg_order"), "#44607a")) +
+    kpi("Repeat customers", val(k.repeat_percent, 1, " %"), "ordered 2+ times", "", sparkline(col("repeat_share"), "#B46A72")) +
+    kpi("Average rating", val(k.avg_rating, 2), num(k.rated) + " rated orders", "", sparkline(col("rating"), "#5F6F45")) +
     "</div>" +
+    '<div class="card" style="margin-bottom:16px"><h2>Weekly revenue</h2>' + weeklyChart(wk) + '<div class="legend"><span style="--c:#B46A72">revenue per week (hover a point for orders and on-time share)</span></div></div>' +
     '<div class="grid two"><div class="card"><h2>Revenue by channel</h2>' + barList(d.channels, "channel", "revenue", kzt) +
     '</div><div class="card"><h2>Bestselling bouquets (units)</h2>' + barList(d.top, "bouquet", "units", num, "blue") + "</div></div>" +
-    '<div class="card" style="margin-bottom:14px"><h2>Deliveries per day</h2>' + daysChart(d.daily, d.peak_days) +
+    '<div class="card" style="margin-bottom:14px"><h2>Deliveries per day</h2>' + (d.daily.length ? daysChart(d.daily, d.peak_days) : '<p class="muted">No data for this period.</p>') +
     '<div class="legend"><span style="--c:#A8B58A">normal day</span><span style="--c:#EBA9B8">holiday period (13-15 Feb, 6-8 Mar)</span><span style="--c:#8E4A55">late deliveries</span></div></div>' +
     '<div class="card" style="margin-bottom:14px"><h2>Orders in progress</h2>' +
     (d.active.length
@@ -128,6 +181,9 @@ async function renderDashboard() {
         '<tr class="' + (a.overdue ? "overdue" : "") + '"><td>' + esc(a.order_id) + "</td><td>" + esc(a.customer_name) + "</td><td>" + esc(a.bouquet) + "</td><td>" + badge(a.status) + "</td><td>" + esc(a.delivery_slot) + (a.overdue ? ' <span class="red">overdue</span>' : pickupHint(a)) + "</td></tr>").join("") + "</table>"
       : '<p class="muted">No open orders. Create one in the Orders tab.</p>') + "</div>" +
     '<h2 style="margin-top:22px">Decisions this dashboard supports</h2><div class="grid two" id="decisions"></div>';
+  view.querySelectorAll("[data-period]").forEach((b) => b.addEventListener("click", () => { dashPeriod = b.dataset.period; const y = window.scrollY; renderDashboard().then(() => window.scrollTo(0, y)); }));
+  countUp(view);
+  growBars(view);
   refreshPickupHints();
   renderDecisions();
 }
@@ -291,13 +347,46 @@ async function renderCatalog() {
 }
 
 /* ------------------------------------------------------------ SQL */
+let dbState = { name: "orders", q: "", sort: "", dir: "asc", page: 1 };
+
+async function loadDb() {
+  const s = dbState;
+  const qs = "name=" + s.name + "&q=" + encodeURIComponent(s.q) + "&sort=" + encodeURIComponent(s.sort) + "&dir=" + s.dir;
+  const t = await api("/table?" + qs + "&page=" + s.page);
+  const box = $("#db-out");
+  if (!box) return;
+  $("#db-csv").setAttribute("href", "/api/table.csv?" + qs);
+  const pages = Math.max(1, Math.ceil(t.total / t.page_size));
+  const cell = (v) => { const txt = v == null ? "" : String(v); return esc(txt.length > 70 ? txt.slice(0, 67) + "..." : txt); };
+  box.innerHTML = '<div class="db-scroll"><table class="db"><tr>' + t.columns.map((c) => '<th data-sort="' + c + '" class="sortable">' + esc(c) + (s.sort === c ? (s.dir === "asc" ? " &#9650;" : " &#9660;") : "") + "</th>").join("") + "</tr>" +
+    t.rows.map((r) => "<tr>" + t.columns.map((c) => "<td>" + cell(r[c]) + "</td>").join("") + "</tr>").join("") + "</table></div>" +
+    '<div class="pager"><span class="muted small">' + num(t.total) + " rows · page " + s.page + " of " + pages + '</span><span><button class="small-btn" id="pg-prev"' + (s.page <= 1 ? " disabled" : "") + '>&larr; Prev</button> <button class="small-btn" id="pg-next"' + (s.page >= pages ? " disabled" : "") + ">Next &rarr;</button></span></div>";
+  box.querySelectorAll("[data-sort]").forEach((th) => th.addEventListener("click", () => {
+    if (s.sort === th.dataset.sort) s.dir = s.dir === "asc" ? "desc" : "asc"; else { s.sort = th.dataset.sort; s.dir = "asc"; }
+    s.page = 1; loadDb();
+  }));
+  $("#pg-prev").addEventListener("click", () => { s.page--; loadDb(); });
+  $("#pg-next").addEventListener("click", () => { s.page++; loadDb(); });
+}
 async function renderSql() {
   const r = await api("/sql");
   const table = (cols, rows) => '<table><tr>' + cols.map((c) => "<th>" + esc(c) + "</th>").join("") + "</tr>" + rows.map((x) => "<tr>" + cols.map((c) => "<td>" + esc(x[c]) + "</td>").join("") + "</tr>").join("") + "</table>";
   view.innerHTML = "<h1>SQL analysis</h1>" +
-    '<p class="sub">Six business questions answered with SQL on the order database (SQLite). The queries run live when this page opens.</p>' +
+    '<p class="sub">The database behind the system, and six business questions answered with SQL (SQLite). The queries run live when this page opens.</p>' +
+    '<div class="card" style="margin-bottom:16px"><div class="db-head"><h2 style="margin:0">Browse the database</h2><div class="periods" id="db-tabs">' +
+    ["orders", "customers", "products", "status_log", "reviews"].map((t) => '<button class="pchip' + (t === dbState.name ? " on" : "") + '" data-tb="' + t + '">' + t + "</button>").join("") +
+    '</div></div><div class="toolbar" style="margin:12px 0 8px"><div class="grow"><input id="db-q" placeholder="Search in this table" value="' + esc(dbState.q) + '"></div><div><a class="btn" id="db-csv" href="#">Download CSV</a></div></div><div id="db-out"></div></div>' +
     r.queries.map((q) => '<div class="card" style="margin-bottom:14px"><h2>' + esc(q.title) + '</h2><p class="muted small">' + esc(q.business) + "</p><pre class=\"sql\">" + esc(q.sql) + "</pre>" + table(q.columns, q.rows) + '<div class="q-concl">' + esc(q.conclusion) + "</div></div>").join("") +
     '<div class="card"><h2>Try your own query</h2><p class="muted small">Only SELECT is allowed. Tables: orders, customers, products, status_log, reviews. View: v_orders.</p><textarea id="sql-box" rows="4">SELECT status, COUNT(*) AS orders FROM orders GROUP BY status;</textarea><div style="margin:8px 0"><button class="primary" id="sql-run">Run</button></div><div id="sql-out"></div></div>';
+  view.querySelectorAll("[data-tb]").forEach((b) => b.addEventListener("click", () => {
+    dbState = { name: b.dataset.tb, q: "", sort: "", dir: "asc", page: 1 };
+    view.querySelectorAll("[data-tb]").forEach((x) => x.classList.toggle("on", x === b));
+    $("#db-q").value = "";
+    loadDb();
+  }));
+  let qTimer;
+  $("#db-q").addEventListener("input", () => { clearTimeout(qTimer); qTimer = setTimeout(() => { dbState.q = $("#db-q").value; dbState.page = 1; loadDb(); }, 250); });
+  loadDb();
   $("#sql-run").addEventListener("click", async () => {
     try {
       const x = await post("/sql/run", { sql: $("#sql-box").value });

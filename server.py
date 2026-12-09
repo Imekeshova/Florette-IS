@@ -161,24 +161,46 @@ def run_select(sql):
 
 
 # ------------------------------------------------------------------ API
-def api_dashboard():
+PERIODS = {
+    "all": ("All time", "1=1"),
+    "jan": ("January 2026", "date(delivery_slot) BETWEEN '2026-01-01' AND '2026-01-31'"),
+    "feb": ("February 2026", "date(delivery_slot) BETWEEN '2026-02-01' AND '2026-02-28'"),
+    "mar": ("March 2026", "date(delivery_slot) BETWEEN '2026-03-01' AND '2026-03-31'"),
+    "last30": ("Last 30 days of history", "date(delivery_slot) BETWEEN '2026-02-14' AND '2026-03-15'"),
+    "holidays": ("Holiday periods", "date(delivery_slot) IN ('2026-02-13','2026-02-14','2026-02-15','2026-03-06','2026-03-07','2026-03-08')"),
+}
+
+
+def api_dashboard(qs=None):
+    qs = qs or {}
+    key = qs.get("period", ["all"])[0]
+    label, F = PERIODS.get(key, PERIODS["all"])
     c = conn()
     k = rows(c, """SELECT COUNT(*) AS orders, SUM(amount) AS revenue, ROUND(AVG(amount)) AS avg_order,
                           SUM(on_time='yes') AS on_time, SUM(on_time='no') AS late,
                           ROUND(AVG(rating),2) AS avg_rating, COUNT(rating) AS rated
-                   FROM v_orders WHERE status='Delivered'""")[0]
+                   FROM v_orders WHERE status='Delivered' AND %s""" % F)[0]
     dur = rows(c, """SELECT ROUND(AVG((julianday(delivered_at)-julianday(picked_up_at))*1440)) AS m
-                     FROM orders WHERE status='Delivered'""")[0]["m"]
+                     FROM orders WHERE status='Delivered' AND %s""" % F)[0]["m"]
     rep = rows(c, """SELECT COUNT(*) AS customers, SUM(n>=2) AS repeat FROM
                      (SELECT c.phone, COUNT(*) AS n FROM orders o JOIN customers c ON c.customer_id=o.customer_id
-                      WHERE o.status='Delivered' GROUP BY c.phone)""")[0]
+                      WHERE o.status='Delivered' AND %s GROUP BY c.phone)""" % F)[0]
     channels = rows(c, """SELECT channel, SUM(amount) AS revenue, COUNT(*) AS orders FROM orders
-                          WHERE status='Delivered' GROUP BY channel ORDER BY revenue DESC""")
+                          WHERE status='Delivered' AND %s GROUP BY channel ORDER BY revenue DESC""" % F)
     daily = rows(c, """SELECT date(delivery_slot) AS day, COUNT(*) AS orders,
                               SUM(CASE WHEN on_time='no' THEN 1 ELSE 0 END) AS late
-                       FROM v_orders WHERE status='Delivered' GROUP BY date(delivery_slot) ORDER BY day""")
+                       FROM v_orders WHERE status='Delivered' AND is_demo=0 AND %s
+                       GROUP BY date(delivery_slot) ORDER BY day""" % F)
     top = rows(c, """SELECT p.name AS bouquet, SUM(o.quantity) AS units FROM orders o JOIN products p USING(product_id)
-                     WHERE o.status='Delivered' GROUP BY p.product_id ORDER BY units DESC LIMIT 6""")
+                     WHERE o.status='Delivered' AND %s GROUP BY p.product_id ORDER BY units DESC LIMIT 6""" % F)
+    weekly = rows(c, """SELECT MIN(date(delivery_slot)) AS week_start, COUNT(*) AS orders, SUM(amount) AS revenue,
+                               ROUND(100.0*SUM(on_time='yes')/COUNT(*),1) AS on_time,
+                               ROUND(AVG((julianday(delivered_at)-julianday(picked_up_at))*1440)) AS duration,
+                               ROUND(AVG(amount)) AS avg_order, ROUND(AVG(rating),2) AS rating,
+                               ROUND(100.0*SUM(EXISTS(SELECT 1 FROM orders o2 WHERE o2.customer_id=v.customer_id
+                                                      AND o2.created_at < v.created_at))/COUNT(*),1) AS repeat_share
+                        FROM v_orders v WHERE status='Delivered' AND is_demo=0 AND %s
+                        GROUP BY strftime('%%Y-%%W', delivery_slot) ORDER BY week_start""" % F)
     active = rows(c, """SELECT order_id, customer_name, bouquet, product_id, status, delivery_slot FROM v_orders
                         WHERE status != 'Delivered' ORDER BY delivery_slot""")
     n = now_s()
@@ -196,7 +218,44 @@ def api_dashboard():
             "avg_rating": k["avg_rating"], "rated": k["rated"],
         },
         "channels": channels, "daily": daily, "top": top, "active": active, "peak_days": list(PEAK_DAYS),
+        "weekly": weekly, "period": key, "period_label": label,
+        "periods": [{"key": kk, "label": vv[0]} for kk, vv in PERIODS.items()],
     }
+
+
+TABLES = {"orders": "v_orders", "customers": "customers", "products": "products", "status_log": "status_log", "reviews": "reviews"}
+
+
+def api_table(qs, limit=25):
+    name = qs.get("name", ["orders"])[0]
+    if name not in TABLES:
+        raise ApiError("Unknown table.")
+    src = TABLES[name]
+    c = conn()
+    cols = [r[1] for r in c.execute("PRAGMA table_info(%s)" % src).fetchall()]
+    if name == "orders":
+        cols = [x for x in ["order_id", "customer_name", "phone", "bouquet", "quantity", "amount", "channel", "created_at",
+                            "delivery_slot", "delivered_at", "on_time", "status", "rating"] if x in cols]
+    if name == "reviews":
+        cols = [x for x in cols if x not in ("text_en",)]
+    sort = qs.get("sort", [cols[0]])[0]
+    sort = sort if sort in cols else cols[0]
+    direction = "DESC" if qs.get("dir", ["asc"])[0] == "desc" else "ASC"
+    q = qs.get("q", [""])[0].strip()
+    where, args = "1=1", []
+    if q:
+        where = "(" + " OR ".join("CAST(%s AS TEXT) LIKE ?" % x for x in cols) + ")"
+        args = ["%" + q + "%"] * len(cols)
+    total = c.execute("SELECT COUNT(*) FROM %s WHERE %s" % (src, where), args).fetchone()[0]
+    if limit is None:
+        data = rows(c, "SELECT %s FROM %s WHERE %s ORDER BY %s %s" % (",".join(cols), src, where, sort, direction), args)
+    else:
+        page = max(1, int(qs.get("page", ["1"])[0] or 1))
+        data = rows(c, "SELECT %s FROM %s WHERE %s ORDER BY %s %s LIMIT ? OFFSET ?" % (",".join(cols), src, where, sort, direction),
+                    args + [limit, (page - 1) * limit])
+    c.close()
+    return {"name": name, "columns": cols, "rows": data, "total": total, "page_size": limit,
+            "tables": [{"name": k2, "rows": None} for k2 in TABLES]}
 
 
 def api_orders(qs):
@@ -486,7 +545,26 @@ class Handler(BaseHTTPRequestHandler):
             if p.startswith("/uploads/"):
                 return self.send_file(os.path.join(UPLOADS, p[len("/uploads/"):]))
             if p == "/api/dashboard":
-                return self.send_json(api_dashboard())
+                return self.send_json(api_dashboard(qs))
+            if p == "/api/table":
+                return self.send_json(api_table(qs))
+            if p == "/api/table.csv":
+                import csv
+                import io
+                t = api_table(qs, limit=None)
+                buf = io.StringIO()
+                w = csv.writer(buf)
+                w.writerow(t["columns"])
+                for r in t["rows"]:
+                    w.writerow([r[c] for c in t["columns"]])
+                body = ("﻿" + buf.getvalue()).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/csv; charset=utf-8")
+                self.send_header("Content-Disposition", 'attachment; filename="florette_%s.csv"' % t["name"])
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if p == "/api/orders":
                 return self.send_json(api_orders(qs))
             m = re.match(r"^/api/orders/(FL-\d+)$", p)
