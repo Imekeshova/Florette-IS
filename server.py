@@ -12,6 +12,7 @@ import os
 import re
 import sqlite3
 import sys
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -294,6 +295,7 @@ def api_create_order(body):
 
 def api_advance(order_id):
     c = conn()
+    c.execute("BEGIN IMMEDIATE")
     o = c.execute("SELECT * FROM orders WHERE order_id = ?", (order_id,)).fetchone()
     if not o:
         c.close()
@@ -324,6 +326,7 @@ def api_advance(order_id):
 
 def api_photo(order_id, body):
     c = conn()
+    c.execute("BEGIN IMMEDIATE")
     o = c.execute("SELECT * FROM orders WHERE order_id = ?", (order_id,)).fetchone()
     if not o:
         c.close()
@@ -346,7 +349,7 @@ def api_photo(order_id, body):
             c.close()
             raise ApiError("The photo is larger than 4 MB.")
         os.makedirs(UPLOADS, exist_ok=True)
-        fname = "%s_%s%s" % (order_id, dt.datetime.now().strftime("%H%M%S"), ext)
+        fname = "%s_%s%s" % (order_id, uuid.uuid4().hex, ext)
         with open(os.path.join(UPLOADS, fname), "wb") as fh:
             fh.write(raw)
         link = "/uploads/" + fname
@@ -357,6 +360,10 @@ def api_photo(order_id, body):
         c.close()
         raise ApiError("The link must start with http:// or https://")
     c.execute("UPDATE orders SET photo_link = ?, photo_approved = 0 WHERE order_id = ?", (link, order_id))
+    if o["status"] == "Photo approved":
+        c.execute("UPDATE orders SET status = 'Being made' WHERE order_id = ?", (order_id,))
+        c.execute("INSERT INTO status_log (order_id, status, changed_at) VALUES (?,?,?)",
+                  (order_id, "Being made", now_s()))
     c.commit()
     c.close()
     return api_order(order_id)
