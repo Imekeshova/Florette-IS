@@ -20,6 +20,8 @@ To reset all data (for example before the demo), delete `florette.db` and `uploa
 
 ## What is inside
 
+The [eight-page report](defense/Florette-report.pdf) and [six-slide presentation](defense/Florette-defense.pptx) are in the defense folder. The [4 minute 31 second walkthrough](defense/Florette-demo.mp4) records an order on a separate demo database, with English narration and optional English subtitles. Use the running application for the live defense. The [Russian rehearsal guide](defense/Defense-guide-RU.pdf) suggests speaking roles. Its last page refers to the earlier report draft.
+
 | Tab | What it does |
 |---|---|
 | Dashboard | 6 KPIs, revenue by channel, deliveries per day, open orders, 2 decision tools |
@@ -30,7 +32,7 @@ To reset all data (for example before the demo), delete `florette.db` and `uploa
 
 Features that work live (for the demo):
 1. **Order intake**: create an order, the system gives a number (FL-0124) and takes the price from the catalog.
-2. **Status and time stamps**: buttons move the order through New, Paid, Being made, Photo approved, Picked up, Delivered. Late orders turn red.
+2. **Status and time stamps**: buttons move the order through New, Paid, Being made, Photo approved, Picked up, Delivered. Orders awaiting pickup show a warning in Orders and Dashboard during the last 30 minutes before the delivery slot. Late orders turn red.
 3. **Photo approval rule**: the courier cannot take the order until a photo is attached and approved.
 
 ## Files

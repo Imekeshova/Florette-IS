@@ -149,8 +149,8 @@ async function renderHome() {
       : '<div class="card" style="margin-bottom:44px"><p class="muted">No open orders. Create the first one.</p></div>') +
     '<div class="sec-head"><h2>What the reviews told us</h2><a href="#reviews">Review AI &rarr;</a></div>' +
     '<div class="grid cards3"><div class="card fix-card"><div class="big">5 of 9</div><p>negative reviews say the bouquet did not look like the photo.</p><div class="arrow">Fix: the customer approves a photo first</div></div>' +
-    '<div class="card fix-card sage"><div class="big">105 min</div><p>was the longest delay in a review. Nobody had recorded the pick-up time.</p><div class="arrow">Fix: time stamps and a late flag</div></div>' +
-    '<div class="card fix-card sky"><div class="big">3 chats</div><p>Instagram, WhatsApp and TikTok, with no order number and no record.</p><div class="arrow">Fix: one register with numbers</div></div></div>' +
+    '<div class="card fix-card sage"><div class="big">105 min</div><p>late, according to one customer who requested delivery at 09:00 and received the order at 10:45.</p><div class="arrow">Fix: time stamps and a late flag</div></div>' +
+    '<div class="card fix-card sky"><div class="big">3 chats</div><p>Instagram, WhatsApp and TikTok orders can be entered in the same staff register.</p><div class="arrow">Fix: one register with numbers</div></div></div>' +
     '<div class="cta-band"><div><h2>Try the system</h2><p>Create an order, attach a photo, approve it and send the courier. Watch the dashboard change.</p></div><div style="display:flex;gap:12px;flex-wrap:wrap"><a class="btn sage" href="#dashboard">See the dashboard</a><a class="btn primary" href="#orders" id="cta-new">Create an order</a></div></div>';
   const openForm = () => setTimeout(() => { const b = document.getElementById("new-order"); if (b) b.click(); }, 450);
   ["hero-new", "cta-new"].forEach((id) => { const el = document.getElementById(id); if (el) el.addEventListener("click", openForm); });

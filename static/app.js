@@ -33,6 +33,18 @@ function toast(msg, isErr) {
 function badge(status) {
   return '<span class="badge ' + (STATUS_CLASS[status] || "") + '">' + esc(status) + "</span>";
 }
+function pickupHint(order) {
+  if (order.status === "Picked up" || order.status === "Delivered" || order.overdue) return "";
+  return ' <span class="red small" data-pickup-slot="' + esc(order.delivery_slot) + '"></span>';
+}
+function refreshPickupHints() {
+  document.querySelectorAll("[data-pickup-slot]").forEach((hint) => {
+    const minutes = Math.ceil((new Date(hint.dataset.pickupSlot.replace(" ", "T")).getTime() - Date.now()) / 60000);
+    const label = minutes < 0 ? "Overdue · awaiting pickup" : minutes <= 30 ? "Due in " + minutes + " min · awaiting pickup" : "";
+    if (hint.textContent !== label) hint.textContent = label;
+  });
+}
+window.setInterval(refreshPickupHints, 10000);
 function closeModal() { $("#modal-root").innerHTML = ""; }
 function openModal(html, wide) {
   $("#modal-root").innerHTML = '<div class="overlay" id="overlay"><div class="modal' + (wide ? " wide" : "") + '">' + html + "</div></div>";
@@ -113,9 +125,10 @@ async function renderDashboard() {
     '<div class="card" style="margin-bottom:14px"><h2>Orders in progress</h2>' +
     (d.active.length
       ? "<table><tr><th>Order</th><th>Customer</th><th>Bouquet</th><th>Status</th><th>Delivery slot</th></tr>" + d.active.map((a) =>
-        '<tr class="' + (a.overdue ? "overdue" : "") + '"><td>' + esc(a.order_id) + "</td><td>" + esc(a.customer_name) + "</td><td>" + esc(a.bouquet) + "</td><td>" + badge(a.status) + "</td><td>" + esc(a.delivery_slot) + (a.overdue ? ' <span class="red">overdue</span>' : "") + "</td></tr>").join("") + "</table>"
+        '<tr class="' + (a.overdue ? "overdue" : "") + '"><td>' + esc(a.order_id) + "</td><td>" + esc(a.customer_name) + "</td><td>" + esc(a.bouquet) + "</td><td>" + badge(a.status) + "</td><td>" + esc(a.delivery_slot) + (a.overdue ? ' <span class="red">overdue</span>' : pickupHint(a)) + "</td></tr>").join("") + "</table>"
       : '<p class="muted">No open orders. Create one in the Orders tab.</p>') + "</div>" +
     '<h2 style="margin-top:22px">Decisions this dashboard supports</h2><div class="grid two" id="decisions"></div>';
+  refreshPickupHints();
   renderDecisions();
 }
 
@@ -142,8 +155,8 @@ async function renderDecisions() {
     $("#d2-g-v").textContent = g; $("#d2-s-v").textContent = s;
     const r = await api("/decision/purchase?peak=" + $("#d2-peak").value + "&growth=" + g + "&safety=" + s);
     $("#d2-out").innerHTML = '<div class="dec-result">Sold on that day: <b>' + num(r.total_stems) + "</b> stems. Buy: <b>" + num(r.recommended_stems) + "</b> stems (x" + r.factor + ").</div>" +
-      '<table style="margin-top:8px"><tr><th>Bouquet</th><th class="num">Sold</th><th class="num">Prepare</th></tr>' +
-      r.rows.map((x) => "<tr><td>" + esc(x.bouquet) + '</td><td class="num">' + x.units + '</td><td class="num">' + x.recommended_units + "</td></tr>").join("") + "</table>";
+      '<table style="margin-top:8px"><tr><th>Bouquet</th><th class="num">Stems sold</th><th class="num">Stems to buy</th></tr>' +
+      r.rows.map((x) => "<tr><td>" + esc(x.bouquet) + '</td><td class="num">' + x.stems + '</td><td class="num">' + x.recommended_stems + "</td></tr>").join("") + "</table>";
   }
   ["d1-date", "d1-cap"].forEach((id) => $("#" + id).addEventListener("input", d1));
   ["d2-peak", "d2-g", "d2-s"].forEach((id) => $("#" + id).addEventListener("input", d2));
@@ -183,11 +196,12 @@ async function loadOrders() {
   box.innerHTML = "<table><tr><th>Order</th><th>Customer</th><th>Bouquet</th><th class=\"num\">Amount</th><th>Channel</th><th>Delivery slot</th><th>Status</th><th>Photo</th><th></th></tr>" +
     r.orders.map((o) => {
       const cls = o.on_time === "no" ? "late" : (o.overdue ? "overdue" : "");
-      const timing = o.on_time === "no" ? ' <span class="red">late</span>' : (o.overdue ? ' <span class="red">overdue</span>' : (o.on_time === "yes" ? ' <span class="green">on time</span>' : ""));
+      const timing = o.on_time === "no" ? ' <span class="red">late</span>' : (o.overdue ? ' <span class="red">overdue</span>' : (o.on_time === "yes" ? ' <span class="green">on time</span>' : pickupHint(o)));
       const photo = o.photo_link ? (o.photo_approved ? '<span class="green">approved</span>' : "attached") : '<span class="muted">none</span>';
       return '<tr class="' + cls + '"><td><a href="#" data-open="' + o.order_id + '">' + o.order_id + "</a>" + (o.is_demo ? ' <span class="chip">live</span>' : "") + "</td><td>" + esc(o.customer_name) + '<div class="muted small">' + esc(o.phone) + "</div></td><td>" + esc(o.bouquet) + (o.quantity > 1 ? " x" + o.quantity : "") + '</td><td class="num">' + num(o.amount) + "</td><td>" + esc(o.channel) + "</td><td>" + esc(o.delivery_slot) + timing + "</td><td>" + badge(o.status) + "</td><td>" + photo + "</td><td>" +
         (o.next_status ? '<button class="small-btn" data-adv="' + o.order_id + '">&rarr; ' + esc(o.next_status) + "</button>" : "") + "</td></tr>";
     }).join("") + "</table>" + '<p class="muted small" style="padding:6px 8px">Showing ' + r.orders.length + " of " + r.total_in_db + " orders.</p>";
+  refreshPickupHints();
   box.querySelectorAll("[data-adv]").forEach((b) => b.addEventListener("click", () => advance(b.dataset.adv)));
   box.querySelectorAll("[data-open]").forEach((a) => a.addEventListener("click", (e) => { e.preventDefault(); openOrder(a.dataset.open); }));
 }
@@ -209,6 +223,7 @@ async function openOrder(id) {
   openModal(
     '<h2>' + esc(o.order_id) + " " + badge(o.status) + (o.on_time === "no" ? ' <span class="red">late</span>' : "") + "</h2>" +
     '<p class="muted">' + esc(o.customer_name) + ", " + esc(o.phone) + " · " + esc(o.channel) + "<br>" + esc(o.bouquet) + (o.quantity > 1 ? " x" + o.quantity : "") + " · " + kzt(o.amount) + "<br>" + esc(o.address) + " · slot " + esc(o.delivery_slot) + "</p>" +
+    '<p class="muted">Catalog recipe: ' + num(o.stems_per_unit) + ' stems per bouquet.</p>' +
     "<h3>History</h3><ul class=\"timeline\">" + o.log.map((l) => "<li>" + esc(l.status) + '<span class="t">' + esc(l.changed_at) + "</span></li>").join("") + "</ul>" +
     "<h3>Bouquet photo (customer approval)</h3>" +
     (o.photo_link ? (/^\/uploads\//.test(o.photo_link) ? '<img class="photo-big" src="' + esc(o.photo_link) + '"><br>' : '<a href="' + esc(o.photo_link) + '" target="_blank" rel="noopener">Open photo link</a><br>') +
@@ -244,10 +259,14 @@ async function openNewOrder() {
     '<div><label>Customer name</label><input id="n-name"></div><div><label>Phone</label><input id="n-phone" placeholder="+7 777 000 00 00"></div>' +
     '<div><label>Channel</label><select id="n-channel"><option>Instagram</option><option>WhatsApp</option><option>TikTok</option><option>Walk-in</option></select></div>' +
     '<div><label>Bouquet</label><select id="n-prod">' + cat.map((p) => '<option value="' + p.product_id + '" data-price="' + p.price + '">' + esc(p.name) + " (" + num(p.price) + " ₸)</option>").join("") + "</select></div>" +
-    '<div><label>Quantity</label><input id="n-qty" type="number" min="1" max="20" value="1"></div><div><label>Amount</label><input id="n-amount" disabled></div>' +
+    '<div class="full muted small" id="n-recipe"></div><div><label>Quantity</label><input id="n-qty" type="number" min="1" max="20" value="1"></div><div><label>Amount</label><input id="n-amount" disabled></div>' +
     '<div class="full"><label>Address</label><input id="n-addr"></div><div class="full"><label>Delivery date and time</label><input id="n-slot" type="datetime-local" value="' + local + '"></div></div>' +
     '<div class="error" id="m-err"></div><div class="actions"><button id="m-close">Cancel</button><button class="primary" id="n-save">Create order</button></div>');
-  const upd = () => { const p = $("#n-prod").selectedOptions[0]; $("#n-amount").value = num(Number(p.dataset.price) * Number($("#n-qty").value || 1)) + " ₸"; };
+  const upd = () => {
+    const product = cat[$("#n-prod").selectedIndex];
+    $("#n-amount").value = kzt(product.price * Number($("#n-qty").value || 1));
+    $("#n-recipe").textContent = product.composition + " · " + product.stems + " stems per bouquet";
+  };
   $("#n-prod").addEventListener("input", upd); $("#n-qty").addEventListener("input", upd); upd();
   $("#m-close").addEventListener("click", closeModal);
   $("#n-save").addEventListener("click", async () => {
