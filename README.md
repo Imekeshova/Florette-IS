@@ -20,7 +20,7 @@ To reset all data (for example before the demo), delete `florette.db` and `uploa
 
 ## What is inside
 
-The [eight-page report](defense/Florette-report.pdf) and [six-slide presentation](defense/Florette-defense.pptx) are in the defense folder. The [1 minute 49 second walkthrough](defense/Florette-demo.mp4) records an order on a separate demo database, with on-screen step titles for live commentary by the team. Use the running application for the live defense. The [Russian rehearsal guide](defense/Defense-guide-RU.pdf) suggests speaking roles. Its last page refers to the earlier report draft.
+The final report is in the report folder: [Word](report/Florette_Endterm_Report.docx) and [PDF](report/Florette_Endterm_Report.pdf).
 
 | Tab | What it does |
 |---|---|
