@@ -54,7 +54,7 @@ function openModal(html, wide) {
 function bqImg(id) { return "/static/img/bq" + (((id - 1) % 10) + 1) + ".jpg"; }
 
 /* ------------------------------------------------------------ router */
-const routes = { home: renderHome, dashboard: renderDashboard, orders: renderOrders, catalog: renderCatalog, sql: renderSql, reviews: renderReviews };
+const routes = { home: renderHome, dashboard: renderDashboard, orders: renderOrders, catalog: renderCatalog, stock: renderStock, sql: renderSql, reviews: renderReviews };
 function route() {
   const name = (location.hash || "#home").slice(1);
   const fn = routes[name] || renderHome;
@@ -180,6 +180,11 @@ async function renderDashboard() {
       ? "<table><tr><th>Order</th><th>Customer</th><th>Bouquet</th><th>Status</th><th>Delivery slot</th></tr>" + d.active.map((a) =>
         '<tr class="' + (a.overdue ? "overdue" : "") + '"><td>' + esc(a.order_id) + "</td><td>" + esc(a.customer_name) + "</td><td>" + esc(a.bouquet) + "</td><td>" + badge(a.status) + "</td><td>" + esc(a.delivery_slot) + (a.overdue ? ' <span class="red">overdue</span>' : pickupHint(a)) + "</td></tr>").join("") + "</table>"
       : '<p class="muted">No open orders. Create one in the Orders tab.</p>') + "</div>" +
+    '<div class="card" style="margin-bottom:14px"><h2>Stock alerts</h2>' +
+    (d.low_stock.length
+      ? '<p class="muted small">These items are at or below their minimum level. Order them from the supplier in the <a href="#stock">Stock</a> tab.</p><table><tr><th>Item</th><th class="num">In stock</th><th class="num">Minimum</th><th>Supplier</th></tr>' +
+        d.low_stock.map((x) => '<tr><td>' + esc(x.item_name) + '</td><td class="num red">' + num(x.quantity) + " " + esc(x.unit) + '</td><td class="num">' + num(x.min_quantity) + "</td><td>" + esc(x.supplier) + "</td></tr>").join("") + "</table>"
+      : '<p class="muted">All stock items are above their minimum level.</p>') + "</div>" +
     '<h2 style="margin-top:22px">Decisions this dashboard supports</h2><div class="grid two" id="decisions"></div>';
   view.querySelectorAll("[data-period]").forEach((b) => b.addEventListener("click", () => { dashPeriod = b.dataset.period; const y = window.scrollY; renderDashboard().then(() => window.scrollTo(0, y)); }));
   countUp(view);
@@ -280,6 +285,7 @@ async function openOrder(id) {
     '<h2>' + esc(o.order_id) + " " + badge(o.status) + (o.on_time === "no" ? ' <span class="red">late</span>' : "") + "</h2>" +
     '<p class="muted">' + esc(o.customer_name) + ", " + esc(o.phone) + " · " + esc(o.channel) + "<br>" + esc(o.bouquet) + (o.quantity > 1 ? " x" + o.quantity : "") + " · " + kzt(o.amount) + "<br>" + esc(o.address) + " · slot " + esc(o.delivery_slot) + "</p>" +
     '<p class="muted">Catalog recipe: ' + num(o.stems_per_unit) + ' stems per bouquet.</p>' +
+    "<h3>Taken from stock</h3>" + (o.stock_used.length ? "<p class=\"muted small\">" + o.stock_used.map((x) => esc(x.item_name) + " <b>" + num(x.used) + "</b> " + esc(x.unit)).join(" · ") + "</p>" : '<p class="muted small">Nothing was taken from stock for this order (historical order from before the stock module).</p>') +
     "<h3>History</h3><ul class=\"timeline\">" + o.log.map((l) => "<li>" + esc(l.status) + '<span class="t">' + esc(l.changed_at) + "</span></li>").join("") + "</ul>" +
     "<h3>Bouquet photo (customer approval)</h3>" +
     (o.photo_link ? (/^\/uploads\//.test(o.photo_link) ? '<img class="photo-big" src="' + esc(o.photo_link) + '"><br>' : '<a href="' + esc(o.photo_link) + '" target="_blank" rel="noopener">Open photo link</a><br>') +
@@ -315,13 +321,17 @@ async function openNewOrder() {
     '<div><label>Customer name</label><input id="n-name"></div><div><label>Phone</label><input id="n-phone" placeholder="+7 777 000 00 00"></div>' +
     '<div><label>Channel</label><select id="n-channel"><option>Instagram</option><option>WhatsApp</option><option>TikTok</option><option>Walk-in</option></select></div>' +
     '<div><label>Bouquet</label><select id="n-prod">' + cat.map((p) => '<option value="' + p.product_id + '" data-price="' + p.price + '">' + esc(p.name) + " (" + num(p.price) + " ₸)</option>").join("") + "</select></div>" +
-    '<div class="full muted small" id="n-recipe"></div><div><label>Quantity</label><input id="n-qty" type="number" min="1" max="20" value="1"></div><div><label>Amount</label><input id="n-amount" disabled></div>' +
+    '<div class="full muted small" id="n-recipe"></div><div class="full small" id="n-stock"></div><div><label>Quantity</label><input id="n-qty" type="number" min="1" max="20" value="1"></div><div><label>Amount</label><input id="n-amount" disabled></div>' +
     '<div class="full"><label>Address</label><input id="n-addr"></div><div class="full"><label>Delivery date and time</label><input id="n-slot" type="datetime-local" value="' + local + '"></div></div>' +
     '<div class="error" id="m-err"></div><div class="actions"><button id="m-close">Cancel</button><button class="primary" id="n-save">Create order</button></div>');
   const upd = () => {
     const product = cat[$("#n-prod").selectedIndex];
     $("#n-amount").value = kzt(product.price * Number($("#n-qty").value || 1));
     $("#n-recipe").textContent = product.composition + " · " + product.stems + " stems per bouquet";
+    const q = Number($("#n-qty").value || 1);
+    $("#n-stock").innerHTML = product.available >= q
+      ? '<span class="green">In stock: enough for ' + product.available + " bouquet(s) of this kind.</span> The flowers are taken from stock when you create the order."
+      : '<span class="red">Not enough stock: only ' + product.available + " bouquet(s) of this kind can be made now.</span> Restock in the Stock tab.";
   };
   $("#n-prod").addEventListener("input", upd); $("#n-qty").addEventListener("input", upd); upd();
   $("#m-close").addEventListener("click", closeModal);
@@ -341,9 +351,42 @@ async function renderCatalog() {
   const r = await api("/catalog");
   const colors = ["#F7C8D3", "#FBD9C2", "#E9A0B0", "#F2B2C2", "#CFC3E3", "#E7C4E0", "#A9B7C6", "#D9818D", "#E9D49C", "#B46A72", "#D8C7A8", "#A8B58A"];
   view.innerHTML = "<h1>Catalog</h1>" +
-    '<p class="sub">Every bouquet has a real photo, a fixed number of stems and a price. The order form takes the price from here, so the composition cannot change without the customer knowing.</p>' +
+    '<p class="sub">Every bouquet has a photo, a fixed number of stems and a price. The number of bouquets that can be made is calculated from the stock. The order form takes the price from here, so the composition cannot change without the customer knowing.</p>' +
     '<div class="grid catalog">' + r.products.map((p, i) =>
-      '<div class="card bq" style="padding:0;overflow:hidden"><img src="' + bqImg(p.product_id) + '" alt="" style="width:100%;aspect-ratio:1;object-fit:cover;display:block"><div style="padding:16px 20px 20px"><h3>' + esc(p.name) + "</h3><p>" + esc(p.composition) + '</p><p class="muted small">' + p.stems + ' stems</p><div class="price">' + num(p.price) + " ₸</div></div></div>").join("") + "</div>";
+      '<div class="card bq" style="padding:0;overflow:hidden"><img src="' + bqImg(p.product_id) + '" alt="" style="width:100%;aspect-ratio:1;object-fit:cover;display:block"><div style="padding:16px 20px 20px"><h3>' + esc(p.name) + "</h3><p>" + esc(p.composition) + '</p><p class="muted small">' + p.stems + ' stems · ' + (p.available > 0 ? '<span class="green">' + p.available + " can be made from stock</span>" : '<span class="red">out of stock</span>') + '</p><div class="price">' + num(p.price) + " ₸</div></div></div>").join("") + "</div>";
+}
+
+/* ------------------------------------------------------------ stock and suppliers */
+async function renderStock() {
+  const r = await api("/stock");
+  const sm = r.summary;
+  const reason = { initial: "start", sale: "order", restock: "delivery", correction: "correction" };
+  view.innerHTML = "<h1>Stock &amp; suppliers</h1>" +
+    '<p class="sub">Every new order takes its flowers and packaging from stock automatically (the database does it). A delivery from a supplier is added with the Restock button. Stock data is simulated.</p>' +
+    '<div class="grid kpis" style="grid-template-columns:repeat(4,1fr)">' +
+    '<div class="card kpi"><div class="label">Stock items</div><div class="value">' + sm.items + '</div><div class="hint">flowers, greenery, packaging</div></div>' +
+    '<div class="card kpi ' + (sm.low ? "bad" : "good") + '"><div class="label">Low stock</div><div class="value">' + sm.low + '</div><div class="hint">at or below the minimum</div></div>' +
+    '<div class="card kpi"><div class="label">Stock value</div><div class="value">' + kzt(sm.value) + '</div><div class="hint">quantity x cost per unit</div></div>' +
+    '<div class="card kpi"><div class="label">Suppliers</div><div class="value">' + sm.suppliers + '</div><div class="hint">in the supplier list</div></div></div>' +
+    '<div class="card" style="margin-bottom:16px"><h2>Stock</h2><table><tr><th>Item</th><th>Type</th><th class="num">In stock</th><th class="num">Minimum</th><th class="num">Cost / unit</th><th>Supplier</th><th>Updated</th><th></th></tr>' +
+    r.items.map((i) => '<tr><td>' + esc(i.item_name) + '</td><td>' + esc(i.category) + '</td><td class="num ' + (i.level === "LOW" ? "red" : "") + '">' + num(i.quantity) + " " + esc(i.unit) + (i.level === "LOW" ? " · low" : "") + '</td><td class="num">' + num(i.min_quantity) + '</td><td class="num">' + num(i.unit_cost) + ' ₸</td><td>' + esc(i.supplier) + '<div class="muted small">delivery ' + i.lead_time_days + ' day(s)</div></td><td class="muted small">' + esc(i.updated_at) + '</td><td><button class="small-btn" data-restock="' + i.stock_id + '" data-name="' + esc(i.item_name) + '">+ Restock</button></td></tr>').join("") + "</table></div>" +
+    '<div class="grid two"><div class="card"><h2>Last stock movements</h2><table><tr><th>Time</th><th>Item</th><th class="num">Change</th><th>Reason</th></tr>' +
+    r.movements.map((m) => '<tr><td class="muted small">' + esc(m.created_at) + '</td><td>' + esc(m.item_name) + '</td><td class="num ' + (m.change < 0 ? "red" : "green") + '">' + (m.change > 0 ? "+" : "") + num(m.change) + '</td><td>' + esc(reason[m.reason] || m.reason) + (m.order_id ? " " + esc(m.order_id) : "") + "</td></tr>").join("") + "</table></div>" +
+    '<div class="card"><h2>Suppliers</h2><table><tr><th>Supplier</th><th>Supplies</th><th>City</th><th class="num">Days</th></tr>' +
+    r.suppliers.map((x) => '<tr><td>' + esc(x.name) + '<div class="muted small">' + esc(x.contact_person) + " · " + esc(x.phone) + '</div></td><td>' + esc(x.supplies) + '</td><td>' + esc(x.city) + ", " + esc(x.country) + '</td><td class="num">' + x.lead_time_days + "</td></tr>").join("") + "</table></div></div>";
+  view.querySelectorAll("[data-restock]").forEach((b) => b.addEventListener("click", () => {
+    openModal("<h2>Restock: " + esc(b.dataset.name) + '</h2><p class="muted">A delivery from the supplier arrived. How many units to add to stock?</p><div class="form-grid"><div><label>Quantity</label><input id="rs-qty" type="number" min="1" value="50"></div></div>' +
+      '<div class="error" id="m-err"></div><div class="actions"><button id="m-close">Cancel</button><button class="primary" id="rs-save">Add to stock</button></div>');
+    $("#m-close").addEventListener("click", closeModal);
+    $("#rs-save").addEventListener("click", async () => {
+      try {
+        const it = await post("/stock/" + b.dataset.restock + "/restock", { quantity: $("#rs-qty").value });
+        closeModal();
+        toast(it.item_name + ": now " + num(it.quantity) + " " + it.unit + " in stock");
+        renderStock();
+      } catch (e) { $("#m-err").textContent = e.message; }
+    });
+  }));
 }
 
 /* ------------------------------------------------------------ SQL */
@@ -374,10 +417,10 @@ async function renderSql() {
   view.innerHTML = "<h1>SQL analysis</h1>" +
     '<p class="sub">The database behind the system, and six business questions answered with SQL (SQLite). The queries run live when this page opens.</p>' +
     '<div class="card" style="margin-bottom:16px"><div class="db-head"><h2 style="margin:0">Browse the database</h2><div class="periods" id="db-tabs">' +
-    ["orders", "customers", "products", "status_log", "reviews"].map((t) => '<button class="pchip' + (t === dbState.name ? " on" : "") + '" data-tb="' + t + '">' + t + "</button>").join("") +
+    ["orders", "customers", "products", "suppliers", "stock", "product_components", "stock_movements", "status_log", "reviews"].map((t) => '<button class="pchip' + (t === dbState.name ? " on" : "") + '" data-tb="' + t + '">' + t + "</button>").join("") +
     '</div></div><div class="toolbar" style="margin:12px 0 8px"><div class="grow"><input id="db-q" placeholder="Search in this table" value="' + esc(dbState.q) + '"></div><div><a class="btn" id="db-csv" href="#">Download CSV</a></div></div><div id="db-out"></div></div>' +
     r.queries.map((q) => '<div class="card" style="margin-bottom:14px"><h2>' + esc(q.title) + '</h2><p class="muted small">' + esc(q.business) + "</p><pre class=\"sql\">" + esc(q.sql) + "</pre>" + table(q.columns, q.rows) + '<div class="q-concl">' + esc(q.conclusion) + "</div></div>").join("") +
-    '<div class="card"><h2>Try your own query</h2><p class="muted small">Only SELECT is allowed. Tables: orders, customers, products, status_log, reviews. View: v_orders.</p><textarea id="sql-box" rows="4">SELECT status, COUNT(*) AS orders FROM orders GROUP BY status;</textarea><div style="margin:8px 0"><button class="primary" id="sql-run">Run</button></div><div id="sql-out"></div></div>';
+    '<div class="card"><h2>Try your own query</h2><p class="muted small">Only SELECT is allowed. Tables: orders, customers, products, suppliers, stock, product_components, stock_movements, status_log, reviews. Views: v_orders, v_stock.</p><textarea id="sql-box" rows="4">SELECT status, COUNT(*) AS orders FROM orders GROUP BY status;</textarea><div style="margin:8px 0"><button class="primary" id="sql-run">Run</button></div><div id="sql-out"></div></div>';
   view.querySelectorAll("[data-tb]").forEach((b) => b.addEventListener("click", () => {
     dbState = { name: b.dataset.tb, q: "", sort: "", dir: "asc", page: 1 };
     view.querySelectorAll("[data-tb]").forEach((x) => x.classList.toggle("on", x === b));
