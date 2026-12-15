@@ -8,6 +8,9 @@ import base64
 import datetime as dt
 import json
 import math
+import hashlib
+import hmac
+import secrets
 import os
 import re
 import sqlite3
@@ -17,6 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 import sentiment
+import chatbot
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DB = os.path.join(HERE, "florette.db")
@@ -428,6 +432,114 @@ def api_photo(order_id, body):
     return api_order(order_id)
 
 
+
+# ------------------------------------------------------------------ CUSTOMER SIDE (demo authentication and payment)
+def ensure_customer_schema():
+    """Add customer login fields without changing the existing course-project schema."""
+    c = conn()
+    existing = {r[1] for r in c.execute("PRAGMA table_info(customers)").fetchall()}
+    if "password_salt" not in existing:
+        c.execute("ALTER TABLE customers ADD COLUMN password_salt TEXT")
+    if "password_hash" not in existing:
+        c.execute("ALTER TABLE customers ADD COLUMN password_hash TEXT")
+    c.execute("""CREATE TABLE IF NOT EXISTS customer_sessions (
+        token TEXT PRIMARY KEY,
+        customer_id INTEGER NOT NULL REFERENCES customers(customer_id),
+        created_at TEXT NOT NULL
+    )""")
+    c.commit()
+    c.close()
+
+
+def _password_digest(password, salt):
+    return hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 180000).hex()
+
+
+def api_register(body):
+    name = (body.get("name") or body.get("customer_name") or "").strip()
+    phone = re.sub(r"[^\d+]", "", body.get("phone") or "")
+    password = body.get("password") or ""
+    if len(name) < 2:
+        raise ApiError("Enter your name.")
+    if len(re.sub(r"\D", "", phone)) < 10:
+        raise ApiError("Enter a valid phone number.")
+    if len(password) < 6:
+        raise ApiError("Password must contain at least 6 characters.")
+    c = conn()
+    if c.execute("SELECT 1 FROM customers WHERE phone = ?", (phone,)).fetchone():
+        c.close()
+        raise ApiError("An account with this phone number already exists.", 409)
+    salt = secrets.token_hex(16)
+    digest = _password_digest(password, salt)
+    cid = c.execute("INSERT INTO customers (name, phone, first_channel, created_at, password_salt, password_hash) VALUES (?,?,?,?,?,?)",
+                    (name, phone, "Walk-in", now_s(), salt, digest)).lastrowid
+    token = secrets.token_urlsafe(32)
+    c.execute("INSERT INTO customer_sessions (token, customer_id, created_at) VALUES (?,?,?)", (token, cid, now_s()))
+    c.commit()
+    c.close()
+    return {"token": token, "customer": {"customer_id": cid, "name": name, "phone": phone}}
+
+
+def api_login(body):
+    phone = re.sub(r"[^\d+]", "", body.get("phone") or "")
+    password = body.get("password") or ""
+    c = conn()
+    customer = c.execute("SELECT * FROM customers WHERE phone = ?", (phone,)).fetchone()
+    if not customer or not customer["password_salt"] or not customer["password_hash"]:
+        c.close()
+        raise ApiError("Incorrect phone number or password.", 401)
+    candidate = _password_digest(password, customer["password_salt"])
+    if not hmac.compare_digest(candidate, customer["password_hash"]):
+        c.close()
+        raise ApiError("Incorrect phone number or password.", 401)
+    token = secrets.token_urlsafe(32)
+    c.execute("INSERT INTO customer_sessions (token, customer_id, created_at) VALUES (?,?,?)",
+              (token, customer["customer_id"], now_s()))
+    c.commit()
+    result = {"token": token, "customer": {"customer_id": customer["customer_id"],
+              "name": customer["name"], "phone": customer["phone"]}}
+    c.close()
+    return result
+
+
+def api_customer_orders(token):
+    if not token:
+        raise ApiError("Please log in.", 401)
+    c = conn()
+    session = c.execute("SELECT customer_id FROM customer_sessions WHERE token = ?", (token,)).fetchone()
+    if not session:
+        c.close()
+        raise ApiError("Session expired. Please log in again.", 401)
+    result = rows(c, "SELECT order_id, product_id, quantity, amount, address, created_at, delivery_slot, status, photo_link FROM orders WHERE customer_id = ? ORDER BY created_at DESC",
+                  (session["customer_id"],))
+    c.close()
+    return {"orders": result}
+
+
+def api_demo_payment(body):
+    """Simulate successful payment by moving a new order to Paid; no real money is charged."""
+    order_id = (body.get("order_id") or "").strip().upper()
+    if not re.match(r"^FL-\d{4,}$", order_id):
+        raise ApiError("Enter a valid order number.")
+    c = conn()
+    o = c.execute("SELECT status FROM orders WHERE order_id = ?", (order_id,)).fetchone()
+    if not o:
+        c.close()
+        raise ApiError("Order not found.", 404)
+    if o["status"] == "Paid":
+        c.close()
+        return {"payment": "already_paid", "order": api_order(order_id)}
+    if o["status"] != "New":
+        c.close()
+        raise ApiError("Only a new order can be paid in the demo.")
+    t = now_s()
+    c.execute("UPDATE orders SET status = 'Paid' WHERE order_id = ?", (order_id,))
+    c.execute("INSERT INTO status_log (order_id, status, changed_at) VALUES (?,?,?)", (order_id, "Paid", t))
+    c.commit()
+    c.close()
+    return {"payment": "demo_success", "message": "Demo payment successful. No real money was charged.", "order": api_order(order_id)}
+
+
 def api_catalog():
     c = conn()
     data = rows(c, "SELECT * FROM products ORDER BY price")
@@ -490,6 +602,18 @@ def api_decision_purchase(qs):
     return {"peak": peak, "growth": growth, "safety": safety, "factor": round(factor, 3), "rows": data,
             "total_stems": sum(r["stems"] for r in data),
             "recommended_stems": sum(r["recommended_stems"] for r in data)}
+
+
+def api_chat(body):
+    """Bouquet assistant: message + optional history → reply + product cards."""
+    message = (body.get("message") or body.get("text") or "").strip()
+    history = body.get("history") or []
+    if not isinstance(history, list):
+        history = []
+    # keep history short to avoid abuse
+    history = history[-12:]
+    result = chatbot.reply(message, history)
+    return result
 
 
 # ------------------------------------------------------------------ HTTP
@@ -572,6 +696,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(api_order(m.group(1)))
             if p == "/api/catalog":
                 return self.send_json(api_catalog())
+            if p == "/api/customer/orders":
+                token = self.headers.get("Authorization", "").replace("Bearer ", "", 1).strip()
+                return self.send_json(api_customer_orders(token))
             if p == "/api/sql":
                 return self.send_json(api_sql())
             if p == "/api/reviews":
@@ -581,6 +708,12 @@ class Handler(BaseHTTPRequestHandler):
             if p == "/api/decision/purchase":
                 return self.send_json(api_decision_purchase(qs))
         else:
+            if p == "/api/auth/register":
+                return self.send_json(api_register(body), 201)
+            if p == "/api/auth/login":
+                return self.send_json(api_login(body))
+            if p == "/api/payment/demo":
+                return self.send_json(api_demo_payment(body))
             if p == "/api/orders":
                 return self.send_json(api_create_order(body), 201)
             m = re.match(r"^/api/orders/(FL-\d+)/(advance|photo)$", p)
@@ -591,6 +724,8 @@ class Handler(BaseHTTPRequestHandler):
             if p == "/api/sql/run":
                 cols, data = run_select(body.get("sql") or "")
                 return self.send_json({"columns": cols, "rows": data})
+            if p == "/api/chat":
+                return self.send_json(api_chat(body))
         self.send_json({"error": "Not found"}, 404)
 
     def handle_any(self, method):
@@ -612,6 +747,7 @@ def main():
     if not os.path.exists(DB):
         import seed
         seed.build()
+    ensure_customer_schema()
     port = int(os.environ.get("PORT") or (sys.argv[1] if len(sys.argv) > 1 else 8081))
     srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     print("Florette IS is running: http://127.0.0.1:%d   (stop with Ctrl+C)" % port)

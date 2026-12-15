@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Florette | Online shop</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-20 -20 40 40'%3E%3Cg fill='%23F2B2C2'%3E%3Cellipse cy='-9' rx='6.5' ry='9'/%3E%3Cellipse cy='-9' rx='6.5' ry='9' transform='rotate(72)'/%3E%3Cellipse cy='-9' rx='6.5' ry='9' transform='rotate(144)'/%3E%3Cellipse cy='-9' rx='6.5' ry='9' transform='rotate(216)'/%3E%3Cellipse cy='-9' rx='6.5' ry='9' transform='rotate(288)'/%3E%3C/g%3E%3Ccircle r='3.4' fill='%23B46A72'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/style.css?v=5">
+<link rel="stylesheet" href="/static/customer.css?v=3">
+</head>
+<body data-page="shop">
+<canvas id="petals" aria-hidden="true"></canvas>
+
+<header class="top">
+  <a class="brand" href="/static/customer.html">
+    <svg class="logo" viewBox="-20 -20 40 40" aria-hidden="true"><g fill="#F2B2C2"><ellipse cx="0" cy="-9" rx="6.5" ry="9"/><ellipse cx="0" cy="-9" rx="6.5" ry="9" transform="rotate(72)"/><ellipse cx="0" cy="-9" rx="6.5" ry="9" transform="rotate(144)"/><ellipse cx="0" cy="-9" rx="6.5" ry="9" transform="rotate(216)"/><ellipse cx="0" cy="-9" rx="6.5" ry="9" transform="rotate(288)"/></g><circle r="3.4" fill="#B46A72"/></svg>
+    Florette <small>online shop</small>
+  </a>
+  <nav class="tabs" id="shop-tabs">
+    <a href="#catalog" class="on">Catalog</a>
+    <a href="#cart">Cart <span id="cart-count" class="count">0</span></a>
+    <a href="#account">My account</a>
+    <a href="#tracking">Track order</a>
+    <a href="/#home">Back to system</a>
+  </nav>
+  <div class="pill-note">Almaty</div>
+</header>
+
+<main>
+  <div class="shop-intro">
+    <h1>Bouquets, made fresh in Almaty</h1>
+    <p class="sub">Choose a bouquet, set the delivery time and approve a photo before the courier leaves.</p>
+  </div>
+
+  <section id="catalog" class="shop-section">
+    <div class="sec-head"><h2>Our flower collection</h2></div>
+    <div id="product-list" class="grid catalog"></div>
+  </section>
+
+  <div class="grid two shop-two">
+    <section id="cart" class="shop-section">
+      <div class="sec-head"><h2>Shopping cart</h2></div>
+      <div class="card">
+        <div id="cart-items"></div>
+        <div class="cart-total-row"><span class="muted">Total</span><strong id="cart-total">0 ₸</strong></div>
+      </div>
+    </section>
+
+    <section id="checkout" class="shop-section">
+      <div class="sec-head"><h2>Checkout</h2></div>
+      <form id="checkout-form" class="card">
+        <label for="co-address">Delivery address</label>
+        <input id="co-address" name="address" placeholder="Street, house, apartment" required>
+        <label for="co-slot">Delivery date and time</label>
+        <input id="co-slot" name="delivery_slot" type="datetime-local" required>
+        <button class="primary wide" type="submit">Place order</button>
+        <p id="checkout-message" class="form-msg" aria-live="polite"></p>
+      </form>
+    </section>
+  </div>
+
+  <section id="payment" class="shop-section">
+    <div class="sec-head"><h2>Test payment</h2></div>
+    <div class="note blue">Payment is simulated. No real money will be charged.</div>
+    <div id="payment-info" class="grid cards3"></div>
+  </section>
+
+  <div class="grid two shop-two">
+    <section id="account" class="shop-section">
+      <div class="sec-head"><h2>My account</h2></div>
+      <div class="card">
+        <div class="periods auth-tabs">
+          <button type="button" class="pchip on" data-auth="login" onclick="showAuth('login')">Login</button>
+          <button type="button" class="pchip" data-auth="register" onclick="showAuth('register')">Register</button>
+        </div>
+
+        <form id="login-form">
+          <label for="li-phone">Phone number</label>
+          <input id="li-phone" name="phone" placeholder="+7 700 000 00 00" required>
+          <label for="li-pass">Password</label>
+          <input id="li-pass" name="password" type="password" placeholder="Your password" required>
+          <button class="primary wide" type="submit">Login</button>
+        </form>
+
+        <form id="register-form" hidden>
+          <label for="rg-name">Full name</label>
+          <input id="rg-name" name="name" placeholder="Your name" required>
+          <label for="rg-phone">Phone number</label>
+          <input id="rg-phone" name="phone" placeholder="+7 700 000 00 00" required>
+          <label for="rg-pass">Password</label>
+          <input id="rg-pass" name="password" type="password" minlength="8" placeholder="At least 8 characters" required>
+          <button class="primary wide" type="submit">Create account</button>
+        </form>
+
+        <p id="auth-message" class="form-msg" aria-live="polite"></p>
+
+        <div id="account-profile" class="account-profile" hidden>
+          <h3>Welcome back, <span id="profile-name"></span></h3>
+          <p class="muted">Phone: <span id="profile-phone"></span></p>
+          <p class="muted">You are signed in. Your orders are listed on this page.</p>
+          <div class="profile-actions">
+            <a class="btn" href="#my-orders">View my orders</a>
+            <button id="logout-btn" type="button" onclick="logout()">Logout</button>
+          </div>
+        </div>
+        <button id="logout-btn-fallback" hidden type="button" onclick="logout()">Logout</button>
+      </div>
+    </section>
+
+    <section id="tracking" class="shop-section">
+      <div class="sec-head"><h2>Track your order</h2></div>
+      <div class="card">
+        <form id="tracking-form" class="track-row">
+          <input name="order_id" aria-label="Order ID" placeholder="Order ID, for example FL-0001" required>
+          <button class="primary" type="submit">Track</button>
+        </form>
+        <div id="tracking-result"></div>
+      </div>
+    </section>
+  </div>
+
+  <section id="my-orders" class="shop-section">
+    <div class="sec-head"><h2>My orders</h2></div>
+    <div id="orders-list" class="grid cards3"></div>
+  </section>
+</main>
+
+<footer class="foot">Florette · Turksib market, Suyunbay Ave. 251/7, Almaty</footer>
+
+<!-- Bouquet assistant chatbot -->
+<button type="button" id="chat-fab" class="chat-fab" aria-label="Open bouquet assistant" title="Помощник по букетам">
+  <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+    <path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H5l-3 3V11.5A8.5 8.5 0 1 1 21 11.5z"/>
+  </svg>
+</button>
+<div id="chat-panel" class="chat-panel" hidden>
+  <div class="chat-head">
+    <div>
+      <strong>Florette assistant</strong>
+      <div class="chat-sub">Подберу букет по бюджету, цвету или поводу</div>
+    </div>
+    <button type="button" id="chat-close" class="chat-close" aria-label="Close">×</button>
+  </div>
+  <div id="chat-messages" class="chat-messages" role="log" aria-live="polite"></div>
+  <div id="chat-suggestions" class="chat-suggestions"></div>
+  <form id="chat-form" class="chat-form">
+    <input id="chat-input" type="text" placeholder="Например: розы до 20 000" autocomplete="off" maxlength="400">
+    <button type="submit" class="primary" id="chat-send">Send</button>
+  </form>
+</div>
+
+<script src="/static/home.js?v=5"></script>
+<script src="/static/customer.js?v=3"></script>
+</body>
+</html>
