@@ -11,6 +11,8 @@ import os
 import random
 import sqlite3
 
+import inventory
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 DB = os.path.join(HERE, "florette.db")
 DATA = os.path.join(HERE, "data")
@@ -120,11 +122,14 @@ def peak_days():
             d(2026, 3, 6): 4, d(2026, 3, 7): 5, d(2026, 3, 8): 15}
 
 
-def build():
+def build(db_path=None, write_csv=True):
+    """Create a fresh database. db_path and write_csv are used by the tests (temporary database)."""
+    db_path = db_path or DB
     rng = random.Random(2026)
-    if os.path.exists(DB):
-        os.remove(DB)
-    con = sqlite3.connect(DB)
+    if os.path.exists(db_path):
+        os.remove(db_path)
+    con = sqlite3.connect(db_path)
+    con.execute("PRAGMA foreign_keys = ON")
     con.executescript(SCHEMA)
 
     # catalog (same 12 bouquets as in the team's Google Sheet)
@@ -222,6 +227,10 @@ def build():
         for st, t in zip(STATUSES, [r["created"], r["paid"], r["making"], r["approved"], r["picked"], r["delivered"]]):
             con.execute("INSERT INTO status_log (order_id,status,changed_at) VALUES (?,?,?)", (oid, st, f(t)))
 
+    # suppliers, stock, recipes and the triggers that reduce stock after every new order.
+    # This comes BEFORE the demo orders, so the 3 live orders below already take flowers from stock.
+    inventory.upgrade(con)
+
     # three live demo orders around "now", so the order board is not empty
     now = dt.datetime.now().replace(second=0, microsecond=0)
     demo = [("Aigerim (demo)", "+77010000001", "Instagram", "Red Roses 11", "Dostyk 101", 1, "New"),
@@ -246,6 +255,10 @@ def build():
                          r["manual_sentiment"], json.dumps(r["manual_themes"])))
     con.commit()
 
+    if not write_csv:
+        con.close()
+        return db_path
+
     # CSV exports (the dataset deliverable)
     def dump(sql, path):
         cur = con.execute(sql)
@@ -258,8 +271,11 @@ def build():
          "orders_dataset.csv")
     dump("SELECT * FROM products", "catalog.csv")
     dump("SELECT * FROM customers", "customers.csv")
+    dump("SELECT * FROM suppliers", "suppliers.csv")
+    dump("SELECT * FROM stock", "stock.csv")
     con.close()
-    print("Created", DB)
+    print("Created", db_path)
+    return db_path
 
 
 if __name__ == "__main__":
