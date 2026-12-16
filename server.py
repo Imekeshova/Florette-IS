@@ -152,11 +152,21 @@ class ApiError(Exception):
         self.code = code
 
 
+def _hide_secrets(action, table, column, *_):
+    if action == sqlite3.SQLITE_READ:
+        if table == "customer_sessions":
+            return sqlite3.SQLITE_DENY
+        if column in ("password_salt", "password_hash"):
+            return sqlite3.SQLITE_IGNORE  # reads as NULL
+    return sqlite3.SQLITE_OK
+
+
 def run_select(sql):
     s = sql.strip().rstrip(";").strip()
     if not re.match(r"^(select|with)\b", s, re.I) or ";" in s:
         raise ApiError("Only one SELECT query is allowed.")
     c = ro_conn()
+    c.set_authorizer(_hide_secrets)
     try:
         cur = c.execute(s)
         cols = [d[0] for d in cur.description]
@@ -248,6 +258,7 @@ def api_table(qs, limit=25):
     if name == "orders":
         cols = [x for x in ["order_id", "customer_name", "phone", "bouquet", "quantity", "amount", "channel", "created_at",
                             "delivery_slot", "delivered_at", "on_time", "status", "rating"] if x in cols]
+    cols = [x for x in cols if x not in ("password_salt", "password_hash")]
     if name == "reviews":
         cols = [x for x in cols if x not in ("text_en",)]
     sort = qs.get("sort", [cols[0]])[0]
@@ -755,6 +766,15 @@ def api_chat(body):
 
 
 # ------------------------------------------------------------------ HTTP
+def is_public(method, path):
+    """Pages and API calls a shop customer needs. Everything else is for staff."""
+    if method == "GET":
+        return (path.startswith(("/static/", "/uploads/")) or
+                path in ("/api/catalog", "/api/customer/orders", "/api/customer/promo") or
+                bool(re.match(r"^/api/orders/FL-\d+$", path)))
+    return path in ("/api/auth/register", "/api/auth/login", "/api/orders", "/api/payment/demo", "/api/chat")
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "FloretteIS/1.0"
 
@@ -789,9 +809,22 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def staff_ok(self):
+        password = os.environ.get("STAFF_PASSWORD")
+        if not password:  # local run: no password, as before
+            return True
+        expected = "Basic " + base64.b64encode(("staff:" + password).encode("utf-8")).decode("ascii")
+        return hmac.compare_digest(self.headers.get("Authorization", "").encode("utf-8"), expected.encode("ascii"))
+
     def route(self, method):
         u = urlparse(self.path)
         p, qs = u.path, parse_qs(u.query)
+        if not is_public(method, p) and not self.staff_ok():
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="Florette staff"')
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         body = {}
         if method == "POST":
             n = int(self.headers.get("Content-Length") or 0)
@@ -912,7 +945,8 @@ def main():
     crm.generate_promos(c)
     c.close()
     port = int(os.environ.get("PORT") or (sys.argv[1] if len(sys.argv) > 1 else 8081))
-    srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    host = os.environ.get("HOST") or "127.0.0.1"  # hosting sets HOST=0.0.0.0
+    srv = ThreadingHTTPServer((host, port), Handler)
     print("Florette IS is running: http://127.0.0.1:%d   (stop with Ctrl+C)" % port)
     try:
         srv.serve_forever()
