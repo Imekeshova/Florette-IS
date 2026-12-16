@@ -21,9 +21,10 @@ from urllib.parse import parse_qs, urlparse
 
 import sentiment
 import chatbot
+import forecast
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DB = os.path.join(HERE, "florette.db")
+DB = os.environ.get("FLORETTE_DB") or os.path.join(HERE, "florette.db")
 STATIC = os.path.join(HERE, "static")
 UPLOADS = os.path.join(HERE, "uploads")
 STATUSES = ["New", "Paid", "Being made", "Photo approved", "Picked up", "Delivered"]
@@ -123,9 +124,16 @@ def conclusion(qid, rows):
 
 # ------------------------------------------------------------------ helpers
 def conn():
-    c = sqlite3.connect(DB)
+    c = sqlite3.connect(DB, timeout=10)
     c.row_factory = sqlite3.Row
     return c
+
+
+def has_db_obj(c, name):
+    return c.execute(
+        "SELECT 1 FROM sqlite_master WHERE type IN ('table','view') AND name = ?",
+        (name,),
+    ).fetchone() is not None
 
 
 def ro_conn():
@@ -175,54 +183,228 @@ PERIODS = {
 }
 
 
+def _build_dashboard_insights(exec_data, kpi_data, channels, holiday_stats):
+    """Generate 4 data-driven managerial insights from live database metrics."""
+    insights = []
+
+    # 1. Inventory / Low Stock insight
+    ls = exec_data["low_stock"]
+    if ls["connected"]:
+        if ls["count"] > 0:
+            preview = ", ".join("%s (%s/%s %s)" % (x["item_name"], x["quantity"], x["min_quantity"], x["unit"])
+                                for x in ls["items"][:3])
+            insights.append({
+                "area": "Inventory",
+                "severity": "high",
+                "title": "%d items at or below minimum stock" % ls["count"],
+                "detail": "%s. Trigger supplier reorder immediately taking delivery lead time into account." % preview,
+            })
+        else:
+            insights.append({
+                "area": "Inventory",
+                "severity": "ok",
+                "title": "All stock items above safety minimum",
+                "detail": "No shortages right now. Keep monitoring stem usage on weekend and holiday spikes.",
+            })
+    else:
+        insights.append({
+            "area": "Inventory",
+            "severity": "med",
+            "title": "Stock table pending Part 1 ERP merge",
+            "detail": "Once Part 1 (suppliers & stock) is merged, low-stock alerts and lead-time warnings appear here automatically.",
+        })
+
+    # 2. Logistics / Delivery timing insight
+    if holiday_stats and len(holiday_stats) >= 2:
+        by_type = {r["day_type"]: r for r in holiday_stats}
+        h = by_type.get("Holiday period")
+        n = by_type.get("Normal days")
+        if h and n:
+            insights.append({
+                "area": "Logistics",
+                "severity": "high" if (h["late_percent"] or 0) > 25 else "med",
+                "title": "Holiday late deliveries reach %s%% vs %s%% on normal days" % (h["late_percent"], n["late_percent"]),
+                "detail": "Allocate extra couriers during peak 2-hour windows on 14 Feb and 8 Mar using Calculator 1 below.",
+            })
+    elif kpi_data.get("on_time_percent") is not None:
+        insights.append({
+            "area": "Logistics",
+            "severity": "high" if kpi_data["on_time_percent"] < 90 else "ok",
+            "title": "On-time delivery rate is %s%%" % kpi_data["on_time_percent"],
+            "detail": "Average courier trip takes %s min (%s late orders in period)." % (
+                kpi_data.get("avg_delivery_min") or "-", kpi_data.get("late_orders") or 0),
+        })
+
+    # 3. Best-seller & Assortment insight
+    bs = exec_data.get("best_selling")
+    if bs and exec_data.get("total_sales"):
+        share = round(100.0 * bs["revenue"] / max(1, exec_data["total_sales"]), 1)
+        insights.append({
+            "area": "Assortment",
+            "severity": "ok",
+            "title": "%s leads sales (%s units, %s%% of revenue)" % (bs["name"], bs["units"], share),
+            "detail": "Prioritize stem safety stock for top-selling bouquets and feature them first in the online catalog.",
+        })
+
+    # 4. Channels & Repeat customers insight
+    if channels:
+        top_ch = channels[0]
+        rep_pct = kpi_data.get("repeat_percent")
+        insights.append({
+            "area": "CRM & Channels",
+            "severity": "med" if (rep_pct is not None and rep_pct < 35) else "ok",
+            "title": "%s drives %s%% of revenue · Repeat buyers: %s%%" % (
+                top_ch["channel"], top_ch["share_percent"], rep_pct if rep_pct is not None else "-"),
+            "detail": "Target returning customers with CRM promo codes to raise repeat rate and shift chats into tracked orders.",
+        })
+
+    return insights
+
+
 def api_dashboard(qs=None):
     qs = qs or {}
     key = qs.get("period", ["all"])[0]
+    include_live = qs.get("include_live", ["1"])[0] != "0"
     label, F = PERIODS.get(key, PERIODS["all"])
+    exec_where = F if include_live else ("%s AND is_demo = 0" % F)
+
     c = conn()
-    k = rows(c, """SELECT COUNT(*) AS orders, SUM(amount) AS revenue, ROUND(AVG(amount)) AS avg_order,
-                          SUM(on_time='yes') AS on_time, SUM(on_time='no') AS late,
-                          ROUND(AVG(rating),2) AS avg_rating, COUNT(rating) AS rated
-                   FROM v_orders WHERE status='Delivered' AND %s""" % F)[0]
-    dur = rows(c, """SELECT ROUND(AVG((julianday(delivered_at)-julianday(picked_up_at))*1440)) AS m
-                     FROM orders WHERE status='Delivered' AND %s""" % F)[0]["m"]
-    rep = rows(c, """SELECT COUNT(*) AS customers, SUM(n>=2) AS repeat FROM
-                     (SELECT c.phone, COUNT(*) AS n FROM orders o JOIN customers c ON c.customer_id=o.customer_id
-                      WHERE o.status='Delivered' AND %s GROUP BY c.phone)""" % F)[0]
-    channels = rows(c, """SELECT channel, SUM(amount) AS revenue, COUNT(*) AS orders FROM orders
-                          WHERE status='Delivered' AND %s GROUP BY channel ORDER BY revenue DESC""" % F)
-    daily = rows(c, """SELECT date(delivery_slot) AS day, COUNT(*) AS orders,
-                              SUM(CASE WHEN on_time='no' THEN 1 ELSE 0 END) AS late
-                       FROM v_orders WHERE status='Delivered' AND is_demo=0 AND %s
-                       GROUP BY date(delivery_slot) ORDER BY day""" % F)
-    top = rows(c, """SELECT p.name AS bouquet, SUM(o.quantity) AS units FROM orders o JOIN products p USING(product_id)
-                     WHERE o.status='Delivered' AND %s GROUP BY p.product_id ORDER BY units DESC LIMIT 6""" % F)
-    weekly = rows(c, """SELECT MIN(date(delivery_slot)) AS week_start, COUNT(*) AS orders, SUM(amount) AS revenue,
-                               ROUND(100.0*SUM(on_time='yes')/COUNT(*),1) AS on_time,
-                               ROUND(AVG((julianday(delivered_at)-julianday(picked_up_at))*1440)) AS duration,
-                               ROUND(AVG(amount)) AS avg_order, ROUND(AVG(rating),2) AS rating,
-                               ROUND(100.0*SUM(EXISTS(SELECT 1 FROM orders o2 WHERE o2.customer_id=v.customer_id
-                                                      AND o2.created_at < v.created_at))/COUNT(*),1) AS repeat_share
-                        FROM v_orders v WHERE status='Delivered' AND is_demo=0 AND %s
-                        GROUP BY strftime('%%Y-%%W', delivery_slot) ORDER BY week_start""" % F)
-    active = rows(c, """SELECT order_id, customer_name, bouquet, product_id, status, delivery_slot FROM v_orders
-                        WHERE status != 'Delivered' ORDER BY delivery_slot""")
-    n = now_s()
-    for a in active:
-        a["overdue"] = a["delivery_slot"] < n
-    c.close()
+    try:
+        # Operational KPIs on delivered orders (backward compatible with home.js)
+        k = rows(c, """SELECT COUNT(*) AS orders, SUM(amount) AS revenue, ROUND(AVG(amount)) AS avg_order,
+                              SUM(on_time='yes') AS on_time, SUM(on_time='no') AS late,
+                              ROUND(AVG(rating),2) AS avg_rating, COUNT(rating) AS rated
+                       FROM v_orders WHERE status='Delivered' AND %s""" % F)[0]
+        dur = rows(c, """SELECT ROUND(AVG((julianday(delivered_at)-julianday(picked_up_at))*1440)) AS m
+                         FROM orders WHERE status='Delivered' AND %s""" % F)[0]["m"]
+        rep = rows(c, """SELECT COUNT(*) AS customers, SUM(n>=2) AS repeat FROM
+                         (SELECT c.phone, COUNT(*) AS n FROM orders o JOIN customers c ON c.customer_id=o.customer_id
+                          WHERE o.status='Delivered' AND %s GROUP BY c.phone)""" % F)[0]
+
+        # Executive KPIs from live + historical database
+        ex = rows(c, """SELECT COUNT(*) AS total_orders,
+                               COALESCE(SUM(amount), 0) AS total_sales,
+                               SUM(CASE WHEN status='Delivered' THEN 1 ELSE 0 END) AS delivered_orders,
+                               COALESCE(SUM(CASE WHEN status='Delivered' THEN amount ELSE 0 END), 0) AS delivered_sales,
+                               SUM(CASE WHEN status!='Delivered' THEN 1 ELSE 0 END) AS active_orders,
+                               SUM(CASE WHEN is_demo=1 THEN 1 ELSE 0 END) AS live_orders,
+                               COALESCE(SUM(CASE WHEN is_demo=1 THEN amount ELSE 0 END), 0) AS live_sales
+                        FROM orders WHERE %s""" % exec_where)[0]
+        best_rows = rows(c, """SELECT p.product_id, p.name, SUM(o.quantity) AS units, SUM(o.amount) AS revenue
+                               FROM orders o JOIN products p USING(product_id)
+                               WHERE %s
+                               GROUP BY p.product_id
+                               ORDER BY units DESC, revenue DESC
+                               LIMIT 1""" % exec_where)
+        best_selling = best_rows[0] if best_rows else None
+
+        low_connected = False
+        low_items = []
+        if has_db_obj(c, "v_stock"):
+            low_connected = True
+            low_items = rows(c, """SELECT item_name, category, unit, quantity, min_quantity, supplier, lead_time_days
+                                   FROM v_stock WHERE level = 'LOW'
+                                   ORDER BY (quantity - min_quantity) ASC, item_name""")
+        elif has_db_obj(c, "stock"):
+            low_connected = True
+            low_items = rows(c, """SELECT item_name, category, unit, quantity, min_quantity,
+                                          '' AS supplier, 0 AS lead_time_days
+                                   FROM stock WHERE quantity <= min_quantity
+                                   ORDER BY (quantity - min_quantity) ASC, item_name""")
+
+        channels = rows(c, """SELECT channel, SUM(amount) AS revenue, COUNT(*) AS orders
+                              FROM orders WHERE %s GROUP BY channel ORDER BY revenue DESC""" % exec_where)
+        total_ch_rev = sum(ch["revenue"] or 0 for ch in channels) or 1
+        for ch in channels:
+            ch["share_percent"] = round(100.0 * (ch["revenue"] or 0) / total_ch_rev, 1)
+
+        daily = rows(c, """SELECT date(delivery_slot) AS day, COUNT(*) AS orders,
+                                  SUM(CASE WHEN on_time='no' THEN 1 ELSE 0 END) AS late
+                           FROM v_orders WHERE status='Delivered' AND is_demo=0 AND %s
+                           GROUP BY date(delivery_slot) ORDER BY day""" % F)
+        top = rows(c, """SELECT p.product_id, p.name AS bouquet, SUM(o.quantity) AS units, SUM(o.amount) AS revenue
+                         FROM orders o JOIN products p USING(product_id)
+                         WHERE %s GROUP BY p.product_id ORDER BY revenue DESC LIMIT 8""" % exec_where)
+        weekdays = rows(c, """SELECT CASE strftime('%%w', delivery_slot)
+                                       WHEN '1' THEN 'Mon' WHEN '2' THEN 'Tue' WHEN '3' THEN 'Wed'
+                                       WHEN '4' THEN 'Thu' WHEN '5' THEN 'Fri' WHEN '6' THEN 'Sat' ELSE 'Sun' END AS weekday,
+                                     COUNT(*) AS orders,
+                                     COALESCE(SUM(amount), 0) AS revenue
+                              FROM orders WHERE %s
+                              GROUP BY strftime('%%w', delivery_slot)
+                              ORDER BY (CAST(strftime('%%w', delivery_slot) AS INTEGER) + 6) %% 7""" % exec_where)
+
+        weekly = rows(c, """SELECT MIN(date(delivery_slot)) AS week_start, COUNT(*) AS orders, SUM(amount) AS revenue,
+                                   ROUND(100.0*SUM(on_time='yes')/COUNT(*),1) AS on_time,
+                                   ROUND(AVG((julianday(delivered_at)-julianday(picked_up_at))*1440)) AS duration,
+                                   ROUND(AVG(amount)) AS avg_order, ROUND(AVG(rating),2) AS rating,
+                                   ROUND(100.0*SUM(EXISTS(SELECT 1 FROM orders o2 WHERE o2.customer_id=v.customer_id
+                                                          AND o2.created_at < v.created_at))/COUNT(*),1) AS repeat_share
+                            FROM v_orders v WHERE status='Delivered' AND is_demo=0 AND %s
+                            GROUP BY strftime('%%Y-%%W', delivery_slot) ORDER BY week_start""" % F)
+        if include_live and key == "all" and (ex["live_orders"] or 0) > 0:
+            weekly.append({
+                "week_start": "Live",
+                "orders": ex["live_orders"],
+                "revenue": ex["live_sales"],
+                "on_time": None,
+                "duration": None,
+                "avg_order": round(ex["live_sales"] / max(1, ex["live_orders"])),
+                "rating": None,
+                "repeat_share": None,
+                "is_live": True,
+            })
+
+        holiday_stats = rows(c, """SELECT CASE WHEN date(delivery_slot) IN ('2026-02-13','2026-02-14','2026-02-15',
+                                                                           '2026-03-06','2026-03-07','2026-03-08')
+                                               THEN 'Holiday period' ELSE 'Normal days' END AS day_type,
+                                          COUNT(*) AS orders,
+                                          ROUND(100.0 * SUM(CASE WHEN on_time = 'no' THEN 1 ELSE 0 END) / COUNT(*), 1) AS late_percent
+                                   FROM v_orders WHERE status = 'Delivered' AND is_demo = 0
+                                   GROUP BY day_type""")
+
+        active = rows(c, """SELECT order_id, customer_name, bouquet, product_id, status, delivery_slot FROM v_orders
+                            WHERE status != 'Delivered' ORDER BY delivery_slot""")
+        n = now_s()
+        for a in active:
+            a["overdue"] = a["delivery_slot"] < n
+    finally:
+        c.close()
+
     done = (k["on_time"] or 0) + (k["late"] or 0)
-    return {
-        "kpi": {
-            "orders": k["orders"], "revenue": k["revenue"] or 0, "avg_order": k["avg_order"],
-            "on_time_percent": round(100.0 * (k["on_time"] or 0) / done, 1) if done else None,
-            "late_orders": k["late"] or 0,
-            "avg_delivery_min": dur,
-            "repeat_percent": round(100.0 * (rep["repeat"] or 0) / rep["customers"], 1) if rep["customers"] else None,
-            "avg_rating": k["avg_rating"], "rated": k["rated"],
+    kpi_data = {
+        "orders": k["orders"], "revenue": k["revenue"] or 0, "avg_order": k["avg_order"],
+        "on_time_percent": round(100.0 * (k["on_time"] or 0) / done, 1) if done else None,
+        "late_orders": k["late"] or 0,
+        "avg_delivery_min": dur,
+        "repeat_percent": round(100.0 * (rep["repeat"] or 0) / rep["customers"], 1) if rep["customers"] else None,
+        "avg_rating": k["avg_rating"], "rated": k["rated"],
+    }
+    exec_data = {
+        "total_sales": ex["total_sales"] or 0,
+        "total_orders": ex["total_orders"] or 0,
+        "delivered_sales": ex["delivered_sales"] or 0,
+        "delivered_orders": ex["delivered_orders"] or 0,
+        "active_orders": ex["active_orders"] or 0,
+        "live_orders": ex["live_orders"] or 0,
+        "live_sales": ex["live_sales"] or 0,
+        "best_selling": best_selling,
+        "low_stock": {
+            "count": len(low_items),
+            "connected": low_connected,
+            "items": low_items,
         },
-        "channels": channels, "daily": daily, "top": top, "active": active, "peak_days": list(PEAK_DAYS),
+    }
+    insights = _build_dashboard_insights(exec_data, kpi_data, channels, holiday_stats)
+    return {
+        "kpi": kpi_data,
+        "executive": exec_data,
+        "low_stock": low_items,
+        "insights": insights,
+        "channels": channels, "daily": daily, "top": top, "weekdays": weekdays,
+        "active": active, "peak_days": list(PEAK_DAYS),
         "weekly": weekly, "period": key, "period_label": label,
+        "include_live": include_live, "updated_at": n,
         "periods": [{"key": kk, "label": vv[0]} for kk, vv in PERIODS.items()],
     }
 
@@ -604,6 +786,14 @@ def api_decision_purchase(qs):
             "recommended_stems": sum(r["recommended_stems"] for r in data)}
 
 
+def api_forecast(qs=None):
+    qs = qs or {}
+    horizon = qs.get("horizon", ["14"])[0]
+    scenario = qs.get("scenario", ["normal"])[0]
+    include_live = qs.get("include_live", ["1"])[0] != "0"
+    return forecast.build_forecast(horizon=horizon, scenario=scenario, include_live=include_live, db_path=DB)
+
+
 def api_chat(body):
     """Bouquet assistant: message + optional history → reply + product cards."""
     message = (body.get("message") or body.get("text") or "").strip()
@@ -703,6 +893,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(api_sql())
             if p == "/api/reviews":
                 return self.send_json(api_reviews())
+            if p == "/api/forecast":
+                return self.send_json(api_forecast(qs))
             if p == "/api/decision/couriers":
                 return self.send_json(api_decision_couriers(qs))
             if p == "/api/decision/purchase":

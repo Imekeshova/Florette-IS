@@ -54,17 +54,41 @@ function openModal(html, wide) {
 function bqImg(id) { return "/static/img/bq" + (((id - 1) % 10) + 1) + ".jpg"; }
 
 /* ------------------------------------------------------------ router */
-const routes = { home: renderHome, dashboard: renderDashboard, orders: renderOrders, catalog: renderCatalog, sql: renderSql, reviews: renderReviews };
+const routes = { home: renderHome, dashboard: renderDashboard, orders: renderOrders, catalog: renderCatalog, sql: renderSql, ai: renderForecast, reviews: renderReviews };
 function route() {
   const name = (location.hash || "#home").slice(1);
   const fn = routes[name] || renderHome;
   document.body.dataset.page = routes[name] ? name : "home";
   document.querySelectorAll("#tabs a").forEach((a) => a.classList.toggle("on", a.dataset.tab === name));
   closeModal();
+  const tip = document.getElementById("svg-tip");
+  if (tip) tip.hidden = true;
   view.innerHTML = '<p class="muted">Loading...</p>';
   fn().catch((e) => { view.innerHTML = '<div class="note rose">Could not load this page: ' + esc(e.message) + "</div>"; });
 }
 window.addEventListener("hashchange", route);
+
+function bindSvgTips(root) {
+  let tip = document.getElementById("svg-tip");
+  if (!tip) {
+    tip = document.createElement("div");
+    tip.id = "svg-tip";
+    tip.className = "svg-tip";
+    tip.hidden = true;
+    document.body.appendChild(tip);
+  }
+  root.querySelectorAll("[data-tip]").forEach((el) => {
+    el.addEventListener("mousemove", (e) => {
+      tip.textContent = el.getAttribute("data-tip");
+      tip.hidden = false;
+      const x = Math.min(window.innerWidth - 270, e.clientX + 14);
+      const y = Math.max(10, e.clientY - 42);
+      tip.style.left = x + "px";
+      tip.style.top = y + "px";
+    });
+    el.addEventListener("mouseleave", () => { tip.hidden = true; });
+  });
+}
 
 /* ------------------------------------------------------------ dashboard */
 function barList(items, labelKey, valKey, fmt, cls) {
@@ -92,8 +116,9 @@ function daysChart(daily, peaks) {
     const bh = (h - 50) * row.orders / max;
     const lateH = (h - 50) * row.late / max;
     const peak = peaks.indexOf(key) >= 0;
-    svg += '<rect x="' + (x + 1).toFixed(1) + '" y="' + (h - 24 - bh).toFixed(1) + '" width="' + (bw - 2).toFixed(1) + '" height="' + bh.toFixed(1) + '" rx="2" fill="' + (peak ? "#EBA9B8" : "#A8B58A") + '"><title>' + key + ": " + row.orders + " orders, " + row.late + " late</title></rect>";
-    if (row.late) svg += '<rect x="' + (x + 1).toFixed(1) + '" y="' + (h - 24 - lateH).toFixed(1) + '" width="' + (bw - 2).toFixed(1) + '" height="' + lateH.toFixed(1) + '" rx="2" fill="#8E4A55" opacity=".85"/>';
+    const tip = key + ": " + row.orders + " orders, " + row.late + " late";
+    svg += '<rect x="' + (x + 1).toFixed(1) + '" y="' + (h - 24 - bh).toFixed(1) + '" width="' + (bw - 2).toFixed(1) + '" height="' + bh.toFixed(1) + '" rx="2" fill="' + (peak ? "#EBA9B8" : "#A8B58A") + '" data-tip="' + esc(tip) + '"><title>' + tip + "</title></rect>";
+    if (row.late) svg += '<rect x="' + (x + 1).toFixed(1) + '" y="' + (h - 24 - lateH).toFixed(1) + '" width="' + (bw - 2).toFixed(1) + '" height="' + lateH.toFixed(1) + '" rx="2" fill="#8E4A55" opacity=".85" data-tip="' + esc(tip) + '"/>';
     if (row.orders >= 12) svg += '<text x="' + (x + bw / 2).toFixed(1) + '" y="' + (h - 28 - bh).toFixed(1) + '" font-size="11" text-anchor="middle" fill="#555">' + row.orders + "</text>";
     if (key === "2026-02-14" || key === "2026-03-08") svg += '<text x="' + (x + bw / 2).toFixed(1) + '" y="' + (h - 8) + '" font-size="11" text-anchor="middle" fill="#8d2e40">' + (key === "2026-02-14" ? "14 Feb" : "8 Mar") + "</text>";
   }
@@ -113,25 +138,36 @@ function sparkline(values, color) {
   const line = pts.map((p) => p[0].toFixed(1) + "," + p[1].toFixed(1)).join(" ");
   return '<svg class="spark" viewBox="0 0 ' + w + " " + h + '" preserveAspectRatio="none"><polyline points="0,' + h + " " + line + " " + w + "," + h + '" fill="' + color + '" opacity=".16" stroke="none"/><polyline class="draw" points="' + line + '" fill="none" stroke="' + color + '" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 }
-function weeklyChart(weekly) {
+function weeklyChart(weekly, metric) {
   if (!weekly.length) return '<p class="muted">No data for this period.</p>';
-  const w = 1100, h = 220, padL = 60, padB = 28, padT = 14;
-  const max = Math.max.apply(null, weekly.map((x) => x.revenue)) * 1.12;
-  const step = weekly.length > 1 ? (w - padL - 16) / (weekly.length - 1) : 0;
-  const pts = weekly.map((x, i) => [padL + i * step, padT + (h - padT - padB) * (1 - x.revenue / max)]);
+  const isOrders = metric === "orders";
+  const valOf = (x) => Number(isOrders ? x.orders : x.revenue) || 0;
+  const w = 1100, h = 220, padL = 60, padB = 28, padT = 16;
+  const max = Math.max.apply(null, weekly.map(valOf).concat([1])) * 1.15;
+  const step = weekly.length > 1 ? (w - padL - 22) / (weekly.length - 1) : 0;
+  const pts = weekly.map((x, i) => [padL + i * step, padT + (h - padT - padB) * (1 - valOf(x) / max)]);
   const line = pts.map((p) => p[0].toFixed(1) + "," + p[1].toFixed(1)).join(" ");
   let svg = '<defs><linearGradient id="wg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#B46A72" stop-opacity=".35"/><stop offset="1" stop-color="#B46A72" stop-opacity="0"/></linearGradient></defs>';
   for (let g = 0; g <= 3; g++) {
     const y = padT + (h - padT - padB) * g / 3;
-    svg += '<line x1="' + padL + '" x2="' + w + '" y1="' + y + '" y2="' + y + '" stroke="#2D3A47" stroke-opacity=".07"/><text x="' + (padL - 8) + '" y="' + (y + 4) + '" font-size="11" text-anchor="end" fill="#6E7884">' + Math.round(max * (1 - g / 3) / 1000) + "k</text>";
+    const raw = max * (1 - g / 3);
+    const lbl = isOrders ? Math.round(raw) : (raw >= 1000 ? Math.round(raw / 1000) + "k" : Math.round(raw));
+    svg += '<line x1="' + padL + '" x2="' + w + '" y1="' + y + '" y2="' + y + '" stroke="#2D3A47" stroke-opacity=".07"/><text x="' + (padL - 8) + '" y="' + (y + 4) + '" font-size="11" text-anchor="end" fill="#6E7884">' + lbl + "</text>";
   }
   svg += '<polygon points="' + padL + "," + (h - padB) + " " + line + " " + pts[pts.length - 1][0].toFixed(1) + "," + (h - padB) + '" fill="url(#wg)"/>';
   svg += '<polyline class="draw" points="' + line + '" fill="none" stroke="#B46A72" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>';
   weekly.forEach((x, i) => {
     const p = pts[i];
-    svg += '<g class="wpt"><circle cx="' + p[0].toFixed(1) + '" cy="' + p[1].toFixed(1) + '" r="5" fill="#fff" stroke="#B46A72" stroke-width="2.5"/>' +
-      '<rect x="' + (p[0] - 18).toFixed(1) + '" y="' + padT + '" width="36" height="' + (h - padT - padB) + '" fill="transparent"><title>Week of ' + x.week_start + ": " + kzt(x.revenue) + ", " + x.orders + " orders, " + x.on_time + "% on time</title></rect></g>";
-    if (i % 2 === 0 || weekly.length < 6) svg += '<text x="' + p[0].toFixed(1) + '" y="' + (h - 8) + '" font-size="11" text-anchor="middle" fill="#6E7884">' + x.week_start.slice(5).replace("-", ".") + "</text>";
+    const isLive = !!x.is_live;
+    const tip = (isLive ? "Live orders (in progress + demo)" : "Week of " + x.week_start) +
+      "\n" + kzt(x.revenue) + " · " + x.orders + " orders" +
+      (x.on_time != null ? " · " + x.on_time + "% on time" : "");
+    svg += '<g class="wpt"><circle cx="' + p[0].toFixed(1) + '" cy="' + p[1].toFixed(1) + '" r="' + (isLive ? 6.5 : 5) + '" fill="' + (isLive ? "#A8B58A" : "#fff") + '" stroke="' + (isLive ? "#2D3A47" : "#B46A72") + '" stroke-width="2.5"/>' +
+      '<rect x="' + (p[0] - 18).toFixed(1) + '" y="' + padT + '" width="36" height="' + (h - padT - padB) + '" fill="transparent" data-tip="' + esc(tip) + '"><title>' + esc(tip) + "</title></rect></g>";
+    if (isLive || i % 2 === 0 || weekly.length < 6) {
+      const xl = isLive ? "Live" : x.week_start.slice(5).replace("-", ".");
+      svg += '<text x="' + p[0].toFixed(1) + '" y="' + (h - 8) + '" font-size="11" font-weight="' + (isLive ? "700" : "400") + '" text-anchor="middle" fill="' + (isLive ? "#5F6F45" : "#6E7884") + '">' + xl + "</text>";
+    }
   });
   return '<svg class="chart-week" viewBox="0 0 ' + w + " " + h + '">' + svg + "</svg>";
 }
@@ -151,39 +187,122 @@ function growBars(root) {
 }
 
 let dashPeriod = "all";
+let dashIncludeLive = true;
+let dashTrendMetric = "revenue";
+let dashTopMetric = "revenue";
 
 async function renderDashboard() {
-  const d = await api("/dashboard?period=" + dashPeriod);
-  const k = d.kpi, wk = d.weekly;
+  const d = await api("/dashboard?period=" + dashPeriod + "&include_live=" + (dashIncludeLive ? "1" : "0"));
+  const k = d.kpi, ex = d.executive || {}, wk = d.weekly;
+  const ls = ex.low_stock || { count: 0, connected: false, items: [] };
+  const bs = ex.best_selling;
   const col = (key) => wk.map((x) => x[key]);
   const val = (n, dec, suf) => '<span data-count="' + (n == null ? 0 : n) + '" data-dec="' + (dec || 0) + '" data-suf="' + (suf || "") + '">0</span>';
   const kpi = (label, value, hint, cls, spark) => '<div class="card kpi ' + (cls || "") + '"><div class="label">' + label + '</div><div class="value">' + value + '</div><div class="hint">' + hint + "</div>" + (spark || "") + "</div>";
+
+  const lowHint = ls.connected
+    ? (ls.count > 0 ? esc(ls.items.slice(0, 2).map((x) => x.item_name).join(", ")) + (ls.count > 2 ? " +" + (ls.count - 2) + " more" : "") : "all stock above minimum")
+    : "waiting for Part 1 Stock table";
+  const lowCls = ls.connected ? (ls.count > 0 ? "exec bad" : "exec good") : "exec";
+
+  const alertStrip = ls.connected && ls.count > 0
+    ? '<div class="alert-strip"><div><strong>Low Stock Alert (' + ls.count + ' items):</strong> reorder needed before stockout</div><div class="alert-items">' +
+      ls.items.slice(0, 6).map((x) => '<span class="flag">' + esc(x.item_name) + ": " + x.quantity + "/" + x.min_quantity + " " + esc(x.unit) + (x.supplier ? " · " + esc(x.supplier) + " (" + x.lead_time_days + "d)" : "") + "</span>").join("") +
+      "</div></div>"
+    : "";
+
+  const decisionGuide =
+    '<div class="card" style="margin-bottom:16px"><h2>How managers use this Dashboard for decisions</h2>' +
+    '<div class="scroll-x"><table><tr><th>Indicator / Chart</th><th>What it measures</th><th>Managerial decision</th><th>Type</th></tr>' +
+    '<tr><td><b>Total Sales &amp; Trend</b></td><td>Live + historical revenue (₸) and order volume</td><td>Adjust daily marketing spend, run promo campaigns in slow weeks, track holiday ROI</td><td><span class="tag mg">Tactical</span></td></tr>' +
+    '<tr><td><b>Total Orders &amp; Weekday Chart</b></td><td>Order load across Mon–Sun and 2-hour delivery slots</td><td>Schedule florist &amp; courier shifts on peak days (Fri–Sun, 14 Feb, 8 Mar)</td><td><span class="tag op">Operational</span></td></tr>' +
+    '<tr><td><b>Best-selling Product</b></td><td>Top bouquet by units sold &amp; revenue share</td><td>Prioritize fresh stem procurement for flagship recipes and feature hits in catalog</td><td><span class="tag mg">Managerial</span></td></tr>' +
+    '<tr><td><b>Low Stock Items</b></td><td>Items at or below safety threshold + supplier lead time</td><td>Trigger immediate supplier reorder before popular bouquets go out of stock</td><td><span class="tag op">Operational</span></td></tr>' +
+    '<tr><td><b>Sales by Channel &amp; Repeat %</b></td><td>Revenue share across Instagram, WhatsApp, TikTok, Walk-in</td><td>Shift ad budget to top ROI channel and issue CRM promo codes to raise retention</td><td><span class="tag st">Strategic</span></td></tr>' +
+    "</table></div></div>";
+
   view.innerHTML =
     '<div class="dash-head"><div><h1>Business dashboard</h1>' +
-    '<p class="sub">' + esc(d.period_label) + ". Delivered orders from the order register. Late = delivered after the chosen time slot.</p></div>" +
-    '<div class="periods">' + d.periods.map((p) => '<button class="pchip' + (p.key === d.period ? " on" : "") + '" data-period="' + p.key + '">' + esc(p.label) + "</button>").join("") + "</div></div>" +
-    '<div class="grid kpis">' +
-    kpi("Orders delivered", val(k.orders), "revenue " + kzt(k.revenue), "", sparkline(col("orders"), "#B46A72")) +
+    '<p class="sub">' + esc(d.period_label) + ". Live KPIs from the shared SQLite database (florette.db). Updates immediately when orders are placed or stock changes.</p></div>" +
+    '<div class="dash-controls"><div class="periods">' + d.periods.map((p) => '<button class="pchip' + (p.key === d.period ? " on" : "") + '" data-period="' + p.key + '">' + esc(p.label) + "</button>").join("") + "</div>" +
+    '<div class="live-bar"><span class="live-dot"></span><label><input type="checkbox" id="d-live"' + (dashIncludeLive ? " checked" : "") + '> Include live orders</label><span class="muted">Updated ' + esc((d.updated_at || "").slice(11, 16)) + '</span><button class="small-btn" id="d-refresh">Refresh</button></div></div></div>' +
+
+    '<div class="grid kpis-exec">' +
+    kpi("Total Sales", val(ex.total_sales, 0, " ₸"), kzt(ex.delivered_sales) + " delivered · " + kzt(ex.live_sales) + " live", "exec") +
+    kpi("Total Orders", val(ex.total_orders), num(ex.delivered_orders) + " delivered · " + num(ex.active_orders) + " active", "exec") +
+    '<div class="card kpi exec"><div class="label">Best-selling Product</div><div class="value kpi-text">' + esc(bs ? bs.name : "-") + '</div><div class="hint">' + (bs ? num(bs.units) + " units · " + kzt(bs.revenue) : "No sales yet") + "</div></div>" +
+    kpi("Low Stock Items", ls.connected ? val(ls.count) : "N/A", lowHint, lowCls) +
+    "</div>" +
+    alertStrip +
+
+    '<div class="grid kpis kpis-ops">' +
     kpi("On-time delivery", val(k.on_time_percent, 1, " %"), num(k.late_orders) + " late orders", k.on_time_percent < 95 ? "bad" : "good", sparkline(col("on_time"), "#8E4A55")) +
     kpi("Delivery duration", val(k.avg_delivery_min, 0, " min"), "pick-up to delivery", "", sparkline(col("duration"), "#5F6F45")) +
     kpi("Revenue / order", val(k.avg_order, 0, " ₸"), "average order value", "", sparkline(col("avg_order"), "#44607a")) +
     kpi("Repeat customers", val(k.repeat_percent, 1, " %"), "ordered 2+ times", "", sparkline(col("repeat_share"), "#B46A72")) +
     kpi("Average rating", val(k.avg_rating, 2), num(k.rated) + " rated orders", "", sparkline(col("rating"), "#5F6F45")) +
     "</div>" +
-    '<div class="card" style="margin-bottom:16px"><h2>Weekly revenue</h2>' + weeklyChart(wk) + '<div class="legend"><span style="--c:#B46A72">revenue per week (hover a point for orders and on-time share)</span></div></div>' +
-    '<div class="grid two"><div class="card"><h2>Revenue by channel</h2>' + barList(d.channels, "channel", "revenue", kzt) +
-    '</div><div class="card"><h2>Bestselling bouquets (units)</h2>' + barList(d.top, "bouquet", "units", num, "blue") + "</div></div>" +
-    '<div class="card" style="margin-bottom:14px"><h2>Deliveries per day</h2>' + (d.daily.length ? daysChart(d.daily, d.peak_days) : '<p class="muted">No data for this period.</p>') +
-    '<div class="legend"><span style="--c:#A8B58A">normal day</span><span style="--c:#EBA9B8">holiday period (13-15 Feb, 6-8 Mar)</span><span style="--c:#8E4A55">late deliveries</span></div></div>' +
-    '<div class="card" style="margin-bottom:14px"><h2>Orders in progress</h2>' +
+
+    '<div class="card" style="margin-bottom:16px"><div class="chart-head"><h2>Sales trend (weekly + live)</h2><div class="chart-toggle">' +
+    '<button data-trend="revenue" class="' + (dashTrendMetric === "revenue" ? "on" : "") + '">Revenue (₸)</button>' +
+    '<button data-trend="orders" class="' + (dashTrendMetric === "orders" ? "on" : "") + '">Orders</button>' +
+    '</div></div><div id="trend-wrap">' + weeklyChart(wk, dashTrendMetric) + '</div><div class="legend"><span style="--c:#B46A72">weekly sales</span><span style="--c:#A8B58A">live demo orders</span></div></div>' +
+
+    '<div class="grid two"><div class="card"><h2>Sales by channel</h2>' +
+    barList(d.channels.map((c) => ({ label: c.channel + " (" + c.orders + ")", revenue: c.revenue })), "label", "revenue", kzt) +
+    '</div><div class="card"><div class="chart-head"><h2>Best-selling bouquets</h2><div class="chart-toggle">' +
+    '<button data-top="revenue" class="' + (dashTopMetric === "revenue" ? "on" : "") + '">Revenue (₸)</button>' +
+    '<button data-top="units" class="' + (dashTopMetric === "units" ? "on" : "") + '">Units</button>' +
+    '</div></div><div id="top-wrap">' + barList(d.top, "bouquet", dashTopMetric, dashTopMetric === "revenue" ? kzt : num, "blue") + "</div></div></div>" +
+
+    '<div class="grid two"><div class="card"><h2>Sales by weekday (Mon–Sun)</h2>' +
+    barList((d.weekdays || []).map((w) => ({ label: w.weekday + " (" + w.orders + ")", revenue: w.revenue })), "label", "revenue", kzt, "rose") +
+    '</div><div class="card"><h2>Deliveries per day</h2>' + (d.daily.length ? daysChart(d.daily, d.peak_days) : '<p class="muted">No data for this period.</p>') +
+    '<div class="legend"><span style="--c:#A8B58A">normal day</span><span style="--c:#EBA9B8">holiday period</span><span style="--c:#8E4A55">late</span></div></div></div>' +
+
+    '<div class="card" style="margin-bottom:16px"><h2>Orders in progress</h2>' +
     (d.active.length
       ? "<table><tr><th>Order</th><th>Customer</th><th>Bouquet</th><th>Status</th><th>Delivery slot</th></tr>" + d.active.map((a) =>
         '<tr class="' + (a.overdue ? "overdue" : "") + '"><td>' + esc(a.order_id) + "</td><td>" + esc(a.customer_name) + "</td><td>" + esc(a.bouquet) + "</td><td>" + badge(a.status) + "</td><td>" + esc(a.delivery_slot) + (a.overdue ? ' <span class="red">overdue</span>' : pickupHint(a)) + "</td></tr>").join("") + "</table>"
       : '<p class="muted">No open orders. Create one in the Orders tab.</p>') + "</div>" +
-    '<h2 style="margin-top:22px">Decisions this dashboard supports</h2><div class="grid two" id="decisions"></div>';
-  view.querySelectorAll("[data-period]").forEach((b) => b.addEventListener("click", () => { dashPeriod = b.dataset.period; const y = window.scrollY; renderDashboard().then(() => window.scrollTo(0, y)); }));
+
+    '<h2 style="margin-top:22px">Managerial insights &amp; decision support</h2>' +
+    '<div class="insights-grid">' + (d.insights || []).map((ins) =>
+      '<div class="card insight-card sev-' + esc(ins.severity) + '"><div class="area">' + esc(ins.area) + "</div><h3>" + esc(ins.title) + '</h3><p class="muted small" style="margin:0">' + esc(ins.detail) + "</p></div>"
+    ).join("") + "</div>" +
+    decisionGuide +
+    '<div class="grid two" id="decisions"></div>';
+
+  view.querySelectorAll("[data-period]").forEach((b) => b.addEventListener("click", () => {
+    dashPeriod = b.dataset.period;
+    const y = window.scrollY;
+    renderDashboard().then(() => window.scrollTo(0, y));
+  }));
+  $("#d-live").addEventListener("change", () => {
+    dashIncludeLive = $("#d-live").checked;
+    const y = window.scrollY;
+    renderDashboard().then(() => window.scrollTo(0, y));
+  });
+  $("#d-refresh").addEventListener("click", () => {
+    const y = window.scrollY;
+    renderDashboard().then(() => window.scrollTo(0, y));
+  });
+  view.querySelectorAll("[data-trend]").forEach((b) => b.addEventListener("click", () => {
+    dashTrendMetric = b.dataset.trend;
+    view.querySelectorAll("[data-trend]").forEach((x) => x.classList.toggle("on", x === b));
+    $("#trend-wrap").innerHTML = weeklyChart(wk, dashTrendMetric);
+    bindSvgTips($("#trend-wrap"));
+  }));
+  view.querySelectorAll("[data-top]").forEach((b) => b.addEventListener("click", () => {
+    dashTopMetric = b.dataset.top;
+    view.querySelectorAll("[data-top]").forEach((x) => x.classList.toggle("on", x === b));
+    $("#top-wrap").innerHTML = barList(d.top, "bouquet", dashTopMetric, dashTopMetric === "revenue" ? kzt : num, "blue");
+    growBars($("#top-wrap"));
+  }));
+
   countUp(view);
   growBars(view);
+  bindSvgTips(view);
   refreshPickupHints();
   renderDecisions();
 }
@@ -393,6 +512,164 @@ async function renderSql() {
       $("#sql-out").innerHTML = x.rows.length ? table(x.columns, x.rows) : '<p class="muted">No rows.</p>';
     } catch (e) { $("#sql-out").innerHTML = '<div class="error">' + esc(e.message) + "</div>"; }
   });
+}
+
+/* ------------------------------------------------------------ AI demand forecast */
+let aiHorizon = 14;
+let aiScenario = "normal";
+let aiIncludeLive = true;
+
+function forecastChart(f) {
+  const hist = f.history_recent || [];
+  const fc = f.daily_forecast || [];
+  const all = hist.map((x) => ({ date: x.date, rev: x.revenue, ord: x.orders, kind: "hist", is_peak: x.is_peak }))
+    .concat(fc.map((x) => ({ date: x.date, rev: x.expected_revenue, low: x.low_revenue, high: x.high_revenue, ord: x.expected_orders, wd: x.weekday, kind: "fc", is_spike: x.is_holiday_spike })));
+  if (!all.length) return '<p class="muted">Not enough historical data.</p>';
+
+  const w = 1100, h = 250, padL = 62, padR = 18, padT = 18, padB = 30;
+  const maxY = Math.max.apply(null, all.map((x) => (x.high != null ? x.high : x.rev)).concat([10000])) * 1.1;
+  const n = all.length;
+  const step = n > 1 ? (w - padL - padR) / (n - 1) : 0;
+  const xAt = (i) => padL + i * step;
+  const yAt = (v) => padT + (h - padT - padB) * (1 - v / maxY);
+
+  let svg = "";
+  for (let g = 0; g <= 3; g++) {
+    const y = padT + (h - padT - padB) * g / 3;
+    const raw = maxY * (1 - g / 3);
+    svg += '<line x1="' + padL + '" x2="' + (w - padR) + '" y1="' + y.toFixed(1) + '" y2="' + y.toFixed(1) + '" stroke="#2D3A47" stroke-opacity=".08"/>' +
+      '<text x="' + (padL - 8) + '" y="' + (y + 4).toFixed(1) + '" font-size="11" text-anchor="end" fill="#6E7884">' + Math.round(raw / 1000) + "k</text>";
+  }
+
+  // Confidence band for forecast slice
+  const hLen = hist.length;
+  if (fc.length) {
+    const topPts = fc.map((d, j) => xAt(hLen + j).toFixed(1) + "," + yAt(d.high_revenue).toFixed(1));
+    const botPts = fc.slice().reverse().map((d, j) => xAt(hLen + fc.length - 1 - j).toFixed(1) + "," + yAt(d.low_revenue).toFixed(1));
+    svg += '<polygon points="' + topPts.concat(botPts).join(" ") + '" fill="#A8B58A" opacity=".24"/>';
+  }
+
+  // Vertical separator where forecast begins
+  if (hLen > 0 && fc.length > 0) {
+    const sx = (xAt(hLen - 1) + xAt(hLen)) / 2;
+    svg += '<line x1="' + sx.toFixed(1) + '" x2="' + sx.toFixed(1) + '" y1="' + padT + '" y2="' + (h - padB) + '" stroke="#2D3A47" stroke-dasharray="4 4" stroke-opacity=".45"/>' +
+      '<text x="' + (sx + 6).toFixed(1) + '" y="' + (padT + 11) + '" font-size="11" font-weight="700" fill="#2D3A47">Forecast start</text>';
+  }
+
+  // Actual polyline
+  if (hist.length) {
+    const hLine = hist.map((d, i) => xAt(i).toFixed(1) + "," + yAt(d.revenue).toFixed(1)).join(" ");
+    svg += '<polyline class="draw" points="' + hLine + '" fill="none" stroke="#B46A72" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>';
+  }
+
+  // Forecast polyline (bridged from last historical point)
+  if (fc.length) {
+    const bridge = hist.length ? [xAt(hLen - 1).toFixed(1) + "," + yAt(hist[hLen - 1].revenue).toFixed(1)] : [];
+    const fLine = bridge.concat(fc.map((d, j) => xAt(hLen + j).toFixed(1) + "," + yAt(d.expected_revenue).toFixed(1))).join(" ");
+    svg += '<polyline points="' + fLine + '" fill="none" stroke="#2D3A47" stroke-width="2.8" stroke-dasharray="7 5" stroke-linecap="round" stroke-linejoin="round"/>';
+  }
+
+  all.forEach((d, i) => {
+    const cx = xAt(i), cy = yAt(d.rev);
+    const tip = d.kind === "hist"
+      ? "Actual · " + d.date + (d.is_peak ? " (holiday)" : "") + "\n" + kzt(d.rev) + " · " + d.ord + " orders"
+      : "Forecast · " + d.date + " (" + d.wd + ")" + (d.is_spike ? " [Peak]" : "") + "\n" + kzt(d.rev) + " · ~" + d.ord + " orders\nRange: " + kzt(d.low) + " – " + kzt(d.high);
+    const col = d.kind === "hist" ? (d.is_peak ? "#8E4A55" : "#B46A72") : (d.is_spike ? "#8E4A55" : "#2D3A47");
+    svg += '<circle cx="' + cx.toFixed(1) + '" cy="' + cy.toFixed(1) + '" r="' + (d.is_spike || d.is_peak ? 5 : 3.8) + '" fill="#fff" stroke="' + col + '" stroke-width="2"/>' +
+      '<rect x="' + (cx - 12).toFixed(1) + '" y="' + padT + '" width="24" height="' + (h - padT - padB) + '" fill="transparent" data-tip="' + esc(tip) + '"><title>' + esc(tip) + "</title></rect>";
+    if (i === 0 || i === hLen - 1 || i === n - 1 || i % Math.max(4, Math.floor(n / 7)) === 0) {
+      svg += '<text x="' + cx.toFixed(1) + '" y="' + (h - 8) + '" font-size="10.5" text-anchor="middle" fill="#6E7884">' + d.date.slice(5) + "</text>";
+    }
+  });
+  return '<svg class="chart-forecast" viewBox="0 0 ' + w + " " + h + '">' + svg + "</svg>";
+}
+
+async function renderForecast() {
+  const f = await api("/forecast?horizon=" + aiHorizon + "&scenario=" + aiScenario + "&include_live=" + (aiIncludeLive ? "1" : "0"));
+  const s = f.summary || {}, bt = f.backtest || {};
+  const peak = s.peak_day;
+
+  const stockPanel = f.stock_connected
+    ? '<div class="card"><h2>AI stockout &amp; reorder advisor</h2><p class="muted small">Projected stem/material consumption over ' + f.horizon + ' days vs current stock &amp; supplier lead times.</p>' +
+      '<div class="scroll-x"><table><tr><th>Item</th><th class="num">In stock</th><th class="num">Days left</th><th class="num">Lead</th><th class="num">Reorder</th><th>Status</th></tr>' +
+      f.stock_forecast.slice(0, 10).map((x) =>
+        '<tr><td><b>' + esc(x.item_name) + '</b><div class="muted small">' + esc(x.supplier || x.category) + "</div></td>" +
+        '<td class="num">' + num(x.current_qty) + " " + esc(x.unit) + "</td>" +
+        '<td class="num">' + (x.days_left == null ? "-" : x.days_left + " d") + "</td>" +
+        '<td class="num">' + x.lead_time_days + " d</td>" +
+        '<td class="num"><b>' + (x.reorder_qty > 0 ? "+" + num(x.reorder_qty) : "0") + "</b></td>" +
+        '<td><span class="urg-badge urg-' + esc(x.urgency) + '">' + esc(x.urgency) + "</span></td></tr>"
+      ).join("") + "</table></div></div>"
+    : '<div class="card"><h2>AI stockout &amp; reorder advisor</h2>' +
+      '<div class="note"><b>Part 1 ERP integration ready:</b> Total projected floral stems needed over ' + f.horizon + ' days: <b>' + num(s.total_stems_needed) + ' stems</b>. Once Part 1 adds the <code>stock</code>, <code>suppliers</code> &amp; <code>product_components</code> tables, this panel automatically calculates days until stockout and exact reorder quantities per supplier.</div>' +
+      '<p class="muted small">Top stem demand by bouquet:</p><table><tr><th>Bouquet</th><th class="num">Forecast units</th><th class="num">Stems needed</th></tr>' +
+      (f.product_forecast || []).slice(0, 6).map((p) =>
+        "<tr><td>" + esc(p.name) + '</td><td class="num">' + p.forecast_units + '</td><td class="num"><b>' + num(p.forecast_stems) + "</b></td></tr>"
+      ).join("") + "</table></div>";
+
+  view.innerHTML =
+    '<div class="dash-head"><div><h1>AI Demand Forecast &amp; Inventory Advisor</h1>' +
+    '<p class="sub">' + esc(f.scenario_label) + ". Calibrated live from SQLite order history" + (f.live_orders_count ? " + " + f.live_orders_count + " live orders" : "") + ".</p></div>" +
+    '<div class="dash-controls">' +
+    '<div class="periods">' + [7, 14, 30].map((hz) => '<button class="pchip' + (hz === f.horizon ? " on" : "") + '" data-hz="' + hz + '">' + hz + " days</button>").join("") + "</div>" +
+    '<div class="periods">' + [["normal", "Normal"], ["holiday", "Holiday Peak"], ["promo", "Promo +20%"]].map((sc) => '<button class="pchip' + (sc[0] === f.scenario ? " on" : "") + '" data-sc="' + sc[0] + '">' + sc[1] + "</button>").join("") + "</div>" +
+    '<div class="live-bar"><label><input type="checkbox" id="ai-live"' + (aiIncludeLive ? " checked" : "") + '> Live pulse</label><button class="small-btn" id="ai-refresh">Recalculate</button></div>' +
+    "</div></div>" +
+
+    '<div class="grid kpis-exec">' +
+    '<div class="card kpi exec"><div class="label">Forecasted Revenue (' + f.horizon + 'd)</div><div class="value">' + kzt(s.forecast_revenue) + '</div><div class="hint">' + kzt(s.avg_daily_revenue) + " / day avg</div></div>" +
+    '<div class="card kpi exec"><div class="label">Forecasted Orders</div><div class="value">' + s.forecast_orders + '</div><div class="hint">live pulse x' + f.live_pulse_factor + " · AOV " + kzt(s.avg_order_value) + "</div></div>" +
+    '<div class="card kpi exec"><div class="label">Peak Day Forecast</div><div class="value kpi-text">' + (peak ? esc(peak.date + " (" + peak.weekday + ")") : "-") + '</div><div class="hint">' + (peak ? kzt(peak.expected_revenue) + " · ~" + peak.expected_orders + " orders" : "") + "</div></div>" +
+    '<div class="card kpi exec ' + (bt.accuracy_pct >= 70 ? "good" : "") + '"><div class="label">Backtest Accuracy (14d)</div><div class="value">' + (bt.test_days ? bt.accuracy_pct + " %" : "N/A") + '</div><div class="hint">' + (bt.test_days ? "MAE " + bt.mae_orders + " orders/day · WAPE " + bt.wape_orders + "%" : "Need 21+ days") + "</div></div>" +
+    "</div>" +
+
+    '<div class="card" style="margin-bottom:16px"><h2>Actuals (last 21 days) vs AI Demand Forecast (' + f.horizon + ' days)</h2>' +
+    forecastChart(f) +
+    '<div class="legend"><span style="--c:#B46A72">historical actual revenue</span><span style="--c:#2D3A47">AI expected revenue</span><span style="--c:#A8B58A">confidence interval</span></div></div>' +
+
+    '<div class="card" style="margin-bottom:16px"><h2>AI Managerial Recommendations</h2><ul class="timeline">' +
+    (f.ai_notes || []).map((n) => "<li>" + esc(n) + "</li>").join("") + "</ul></div>" +
+
+    '<div class="grid two"><div class="card"><h2>Predicted bouquet demand (' + f.horizon + ' days)</h2>' +
+    '<table><tr><th>Bouquet</th><th class="num">Share</th><th class="num">Forecast</th><th class="num">Est. Revenue</th></tr>' +
+    (f.product_forecast || []).slice(0, 10).map((p) =>
+      "<tr><td>" + esc(p.name) + (p.live_units > 0 ? ' <span class="chip">+' + p.live_units + " live</span>" : "") + '</td><td class="num">' + p.share_pct + '%</td><td class="num"><b>' + p.forecast_units + '</b></td><td class="num">' + kzt(p.forecast_revenue) + "</td></tr>"
+    ).join("") + "</table></div>" + stockPanel + "</div>" +
+
+    '<div class="grid two">' +
+    '<div class="card"><h2>Weekday Seasonality Index</h2><p class="muted small">Learned demand multiplier vs average normal day (1.00x = baseline).</p>' +
+    barList((f.weekday_indices || []).map((w) => ({ label: w.weekday, val: w.index })), "label", "val", (v) => v.toFixed(2) + "x") +
+    "</div>" +
+    '<div class="card"><h2>How the AI model works &amp; Backtest validation</h2>' +
+    '<p class="muted small">Pure statistical time-series decomposition on real SQLite orders: <b>(Baseline + OLS Trend) &times; Weekday Seasonality &times; Live Velocity &times; Scenario Uplift</b>. Empirical holiday multiplier learned from 14 Feb &amp; 8 Mar is <b>' + s.holiday_uplift + "x</b>.</p>" +
+    (bt.test_days
+      ? '<div class="note blue" style="margin-bottom:10px"><b>Out-of-sample test (last ' + bt.test_days + ' normal days):</b> Actual ' + bt.actual_orders + " orders vs Predicted " + bt.predicted_orders + " orders · MAE = <b>" + bt.mae_orders + " orders/day</b> (" + kzt(bt.mae_revenue) + ") · WAPE = " + bt.wape_orders + "%.</div>" +
+        '<div class="scroll-x"><table><tr><th>Date</th><th class="num">Actual</th><th class="num">Predicted</th><th class="num">Actual ₸</th><th class="num">Pred ₸</th></tr>' +
+        bt.points.slice(-6).map((pt) => "<tr><td>" + esc(pt.date) + '</td><td class="num">' + pt.actual_orders + '</td><td class="num">' + pt.predicted_orders + '</td><td class="num">' + num(pt.actual_revenue) + '</td><td class="num">' + num(pt.predicted_revenue) + "</td></tr>").join("") + "</table></div>"
+      : '<p class="muted">Not enough history for 14-day backtest.</p>') +
+    "</div></div>";
+
+  view.querySelectorAll("[data-hz]").forEach((b) => b.addEventListener("click", () => {
+    aiHorizon = Number(b.dataset.hz);
+    const y = window.scrollY;
+    renderForecast().then(() => window.scrollTo(0, y));
+  }));
+  view.querySelectorAll("[data-sc]").forEach((b) => b.addEventListener("click", () => {
+    aiScenario = b.dataset.sc;
+    const y = window.scrollY;
+    renderForecast().then(() => window.scrollTo(0, y));
+  }));
+  $("#ai-live").addEventListener("change", () => {
+    aiIncludeLive = $("#ai-live").checked;
+    const y = window.scrollY;
+    renderForecast().then(() => window.scrollTo(0, y));
+  });
+  $("#ai-refresh").addEventListener("click", () => {
+    const y = window.scrollY;
+    renderForecast().then(() => window.scrollTo(0, y));
+  });
+  growBars(view);
+  bindSvgTips(view);
 }
 
 /* ------------------------------------------------------------ AI review analysis */
