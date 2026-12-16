@@ -8,7 +8,7 @@ import sqlite3
 import os
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DB = os.path.join(HERE, "florette.db")
+DB = os.environ.get("FLORETTE_DB") or os.path.join(HERE, "florette.db")
 
 # Keyword groups → filter tags
 FLOWER_KEYS = {
@@ -17,6 +17,7 @@ FLOWER_KEYS = {
     "peony": ["peony", "peonies", "пион", "пионы", "пиондар"],
     "hydrangea": ["hydrangea", "гортенз", "гортензия"],
     "eustoma": ["eustoma", "lisianthus", "эустом", "лизиантус"],
+    "gypsophila": ["гипсофил", "gypsophila", "облак", "гипсофила"],
     "mixed": ["mixed", "микс", "сборн", "ассорти", "seasonal", "сезон"],
     "chrysanthemum": ["chrysanthemum", "хризантем"],
     "alstroemeria": ["alstroemeria", "альстромер"],
@@ -111,14 +112,49 @@ def match_keys(text, groups):
     return found
 
 
-def load_products():
-    c = sqlite3.connect(DB)
+def _has_obj(con, name):
+    return con.execute(
+        "SELECT 1 FROM sqlite_master WHERE type IN ('table','view') AND name = ?",
+        (name,),
+    ).fetchone() is not None
+
+
+def load_products(db_path=None):
+    c = sqlite3.connect(db_path or DB, timeout=10)
     c.row_factory = sqlite3.Row
-    rows = [dict(r) for r in c.execute(
-        "SELECT product_id, name, composition, stems, price, photo_link FROM products ORDER BY price"
-    )]
-    c.close()
-    return rows
+    try:
+        has_orders = _has_obj(c, "orders")
+        if has_orders:
+            rows = [dict(r) for r in c.execute(
+                """SELECT p.product_id, p.name, p.composition, p.stems, p.price, p.photo_link,
+                          COALESCE(s.sold_units, 0) AS sold_units
+                   FROM products p
+                   LEFT JOIN (SELECT product_id, SUM(quantity) AS sold_units FROM orders GROUP BY product_id) s
+                     ON s.product_id = p.product_id
+                   ORDER BY p.price"""
+            )]
+        else:
+            rows = [dict(r, sold_units=0) for r in c.execute(
+                "SELECT product_id, name, composition, stems, price, photo_link FROM products ORDER BY price"
+            )]
+
+        has_stock = _has_obj(c, "stock") and _has_obj(c, "product_components")
+        out_of_stock_ids = set()
+        if has_stock:
+            bad = c.execute(
+                """SELECT DISTINCT pc.product_id
+                   FROM product_components pc
+                   JOIN stock st ON st.stock_id = pc.stock_id
+                   WHERE st.quantity < pc.quantity"""
+            ).fetchall()
+            out_of_stock_ids = {r["product_id"] for r in bad}
+
+        for r in rows:
+            r["sold_units"] = int(r.get("sold_units") or 0)
+            r["in_stock"] = r["product_id"] not in out_of_stock_ids
+        return rows
+    finally:
+        c.close()
 
 
 def product_tags(p):
@@ -192,6 +228,11 @@ def score_product(p, flowers, colors, sizes, min_p, max_p, occasions):
     if not flowers and not colors and not sizes and min_p is None and max_p is None:
         score += 5
 
+    # Popularity boost from real DB sales and strong preference for in-stock bouquets
+    score += min(8, p.get("sold_units", 0) // 3)
+    if not p.get("in_stock", True):
+        score -= 40
+
     score += max(0, 10 - abs(p["stems"] - 15) // 5)  # slight preference for common sizes
     return score, reasons
 
@@ -204,10 +245,48 @@ def format_product(p):
         "stems": p["stems"],
         "price": p["price"],
         "photo_link": p.get("photo_link"),
+        "sold_units": int(p.get("sold_units") or 0),
+        "in_stock": bool(p.get("in_stock", True)),
     }
 
 
-def reply(message, history=None):
+def _apply_history_context(text, history, flowers, colors, sizes, occasions, min_p, max_p):
+    """Carry forward flower/occasion preferences on follow-ups like 'Дешевле' or 'Дороже'."""
+    t = norm(text)
+    cheaper = any(w in t for w in ["дешев", "подешев", "cheaper"])
+    pricier = any(w in t for w in ["дорож", "подорож", "больше", "lux", "премиум", "more expensive"])
+    another = any(w in t for w in ["другой", "еще", "ещё", "other", "another"])
+    if not (cheaper or pricier or another) or not history:
+        return flowers, colors, sizes, occasions, min_p, max_p
+
+    user_msgs = [
+        (m.get("text") or "") for m in history
+        if isinstance(m, dict) and m.get("role") == "user" and norm(m.get("text")) != t
+    ][-4:]
+
+    prev_min, prev_max = None, None
+    for prev in reversed(user_msgs):
+        if not flowers:
+            flowers = match_keys(prev, FLOWER_KEYS)
+        if not occasions:
+            occasions = match_keys(prev, OCCASION_KEYS)
+        if not sizes and not pricier:
+            sizes = match_keys(prev, SIZE_KEYS)
+        if not colors and "другой цвет" not in t:
+            colors = match_keys(prev, COLOR_KEYS)
+        if prev_min is None and prev_max is None:
+            p_min, p_max = parse_budget(prev)
+            if p_min is not None or p_max is not None:
+                prev_min, prev_max = p_min, p_max
+
+    if cheaper and max_p is None:
+        max_p = max(8000, int(prev_max * 0.75)) if prev_max else 18000
+    if pricier and min_p is None:
+        min_p = max(25000, int((prev_min or prev_max or 20000) * 1.25))
+    return flowers, colors, sizes, occasions, min_p, max_p
+
+
+def reply(message, history=None, db_path=None):
     """Main entry. history is optional list of {role, text}."""
     text = (message or "").strip()
     if not text:
@@ -218,7 +297,7 @@ def reply(message, history=None):
         }
 
     t = norm(text)
-    products = load_products()
+    products = load_products(db_path=db_path)
 
     # Greetings / thanks / help without search
     if any(g in t for g in GREETINGS) and len(t.split()) <= 4:
@@ -240,6 +319,10 @@ def reply(message, history=None):
     colors = match_keys(text, COLOR_KEYS)
     sizes = match_keys(text, SIZE_KEYS)
     occasions = match_keys(text, OCCASION_KEYS)
+
+    flowers, colors, sizes, occasions, min_p, max_p = _apply_history_context(
+        text, history, flowers, colors, sizes, occasions, min_p, max_p
+    )
 
     scored = []
     for p in products:
@@ -287,8 +370,12 @@ def reply(message, history=None):
 
     # Catalog overview request
     if any(w in t for w in ["каталог", "все букет", "что есть", "ассортимент", "catalog", "list"]):
-        parts = ["В каталоге 12 букетов от 8 000 до 65 000 ₸. Вот несколько популярных:"]
-        popular = sorted(products, key=lambda x: x["price"])[:4]
+        min_cat = min((p["price"] for p in products), default=0)
+        max_cat = max((p["price"] for p in products), default=0)
+        parts = [
+            f"В каталоге {len(products)} букетов от {min_cat:,} до {max_cat:,} ₸. Вот популярные:".replace(",", " ")
+        ]
+        popular = sorted(products, key=lambda x: (-x.get("sold_units", 0), x["price"]))[:4]
         picks = [format_product(p) for p in popular]
         for p in picks:
             parts.append(f"• **{p['name']}** — {p['price']:,} ₸".replace(",", " "))
