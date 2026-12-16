@@ -12,9 +12,18 @@ function esc(s) {
 const kzt = (n) => (n == null ? "-" : Number(n).toLocaleString("en-US") + " ₸");
 const num = (n) => (n == null ? "-" : Number(n).toLocaleString("en-US"));
 
+/* ------------------------------------------------------------ staff login (roles: staff / manager) */
+const TOKEN_KEY = "florette_staff_token";
+const ROLE_TABS = { staff: ["orders", "catalog", "stock"], manager: ["home", "dashboard", "orders", "catalog", "crm", "stock", "sql", "reviews"] };
+let currentUser = null;
+
 async function api(path, opts) {
+  opts = opts || {};
+  const token = sessionStorage.getItem(TOKEN_KEY);
+  if (token) opts.headers = Object.assign({ Authorization: "Bearer " + token }, opts.headers || {});
   const res = await fetch("/api" + path, opts);
   const data = await res.json();
+  if (res.status === 401 && path !== "/staff/login") { sessionStorage.removeItem(TOKEN_KEY); currentUser = null; showLogin(data.error); }
   if (!res.ok) throw new Error(data.error || "Request failed");
   return data;
 }
@@ -54,9 +63,58 @@ function openModal(html, wide) {
 function bqImg(id) { return "/static/img/bq" + (((id - 1) % 10) + 1) + ".jpg"; }
 
 /* ------------------------------------------------------------ router */
+function showLogin(message) {
+  const root = $("#login-root");
+  if (root.firstChild) { if (message) $("#login-err").textContent = message; return; }
+  root.innerHTML = '<div class="overlay"><div class="modal" style="max-width:420px"><h2>Florette staff login</h2>' +
+    '<p class="muted small">Log in as <b>Staff</b> (orders, catalog, stock) or as <b>Manager</b> (everything, including the dashboard).</p>' +
+    '<div style="display:flex;flex-direction:column;gap:10px;margin-top:12px"><input id="login-user" placeholder="Username" autocomplete="username"><input id="login-pass" type="password" placeholder="Password" autocomplete="current-password">' +
+    '<div class="red small" id="login-err">' + esc(message || "") + '</div></div>' +
+    '<div class="actions" style="justify-content:space-between"><span class="muted small">Demo: staff / staff123<br>manager / manager123</span><button class="primary" id="login-go">Log in</button></div></div></div>';
+  const go = async () => {
+    try {
+      const r = await post("/staff/login", { username: $("#login-user").value, password: $("#login-pass").value });
+      sessionStorage.setItem(TOKEN_KEY, r.token);
+      root.innerHTML = "";
+      startApp();
+    } catch (e) { $("#login-err").textContent = e.message; }
+  };
+  $("#login-go").addEventListener("click", go);
+  $("#login-pass").addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
+  $("#login-user").focus();
+}
+
+function applyRole(user) {
+  currentUser = user;
+  const allowed = ROLE_TABS[user.role] || [];
+  document.querySelectorAll("#tabs a").forEach((a) => { a.style.display = allowed.includes(a.dataset.tab) ? "" : "none"; });
+  const who = $("#who");
+  who.innerHTML = esc(user.name) + " · " + esc(user.role) + ' · <a href="#" id="logout" style="color:inherit">Log out</a>';
+  $("#logout").addEventListener("click", async (e) => {
+    e.preventDefault();
+    try { await post("/staff/logout"); } catch (err) { /* already logged out */ }
+    sessionStorage.removeItem(TOKEN_KEY);
+    location.hash = "";
+    location.reload();
+  });
+}
+
+async function startApp() {
+  try {
+    const me = await fetch("/api/staff/me", { headers: { Authorization: "Bearer " + (sessionStorage.getItem(TOKEN_KEY) || "") } });
+    if (!me.ok) return showLogin();
+    applyRole((await me.json()).user);
+  } catch (e) { return showLogin(); }
+  if (typeof refreshLowBadge === "function") refreshLowBadge();
+  route();
+}
+
 const routes = { home: renderHome, dashboard: renderDashboard, orders: renderOrders, catalog: renderCatalog, stock: renderStock, sql: renderSql, reviews: renderReviews };
 function route() {
-  const name = (location.hash || "#home").slice(1);
+  if (!currentUser) return;  // wait for login
+  const allowed = ROLE_TABS[currentUser.role] || [];
+  let name = (location.hash || "#home").slice(1);
+  if (!allowed.includes(name)) { name = allowed[0]; if (location.hash !== "#" + name) { location.hash = "#" + name; return; } }
   const fn = routes[name] || renderHome;
   document.body.dataset.page = routes[name] ? name : "home";
   document.querySelectorAll("#tabs a").forEach((a) => a.classList.toggle("on", a.dataset.tab === name));
@@ -470,4 +528,4 @@ async function renderReviews() {
   draw();
 }
 
-route();
+startApp();

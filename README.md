@@ -18,6 +18,18 @@ Open http://127.0.0.1:8081 in the browser. Stop with Ctrl+C.
 On Windows use `python server.py`. On the first start the database `florette.db` is created automatically.
 To reset all data (for example before the demo), delete `florette.db` and `uploads/*` files and start again, or run `python3 seed.py`.
 
+## Login and roles
+
+The staff site (`/`) now asks for a login. Three roles:
+
+| Role | Login | What it can open |
+|---|---|---|
+| Customer | phone + password (page `/static/customer.html`) | catalog, cart, own orders |
+| Staff | `staff` / `staff123` | Orders, Catalog, Stock |
+| Manager | `manager` / `manager123` | everything: Dashboard, Customers, SQL analysis, Review AI |
+
+The server also checks the role: Staff gets 403 on manager pages. On the hosting set `STAFF_PASSWORD` and `MANAGER_PASSWORD` to change the demo passwords.
+
 ## What is inside
 
 The final report is in the report folder: [Word](report/Florette_Endterm_Report.docx) and [PDF](report/Florette_Endterm_Report.pdf).

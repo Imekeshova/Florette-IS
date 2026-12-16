@@ -52,9 +52,22 @@ def start():
     return srv, "http://127.0.0.1:%d" % srv.server_address[1]
 
 
-def call(base, method, path, body=None):
+_tokens = {}
+
+
+def login(base, username, password):
+    req = urllib.request.Request(base + "/api/staff/login", method="POST", headers={"Content-Type": "application/json"},
+                                 data=json.dumps({"username": username, "password": password}).encode())
+    with urllib.request.urlopen(req) as r:
+        return json.loads(r.read().decode())["token"]
+
+
+def call(base, method, path, body=None, token=None):
     data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(base + path, data=data, method=method, headers={"Content-Type": "application/json"})
+    headers = {"Content-Type": "application/json"}
+    token = token or _tokens.setdefault(base, login(base, "manager", "manager123"))
+    headers["Authorization"] = "Bearer " + token
+    req = urllib.request.Request(base + path, data=data, method=method, headers=headers)
     try:
         with urllib.request.urlopen(req) as r:
             return r.status, json.loads(r.read().decode())
@@ -84,6 +97,7 @@ def count(sql, args=()):
 
 def main():
     seed.build(DB, write_csv=False)
+    server.ensure_staff_schema()
     srv, base = start()
     print("Temporary database:", DB, "\nServer:", base, "\n")
 
