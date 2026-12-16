@@ -62,7 +62,11 @@ async function api(path, options = {}) {
         }
     });
     const data = await response.json();
-    if (!response.ok) throw new Error(data.error || "Request failed");
+    if (!response.ok) {
+        const err = new Error(data.error || "Request failed");
+        err.status = response.status;
+        throw err;
+    }
     return data;
 }
 
@@ -72,7 +76,36 @@ function escapeHtml(value) {
     })[ch]);
 }
 
-/* ------------------------------------------------------------ account */
+/* ------------------------------------------------------------ account (panel under the button in the top right corner) */
+const accountPanel = document.getElementById("account");
+const accountBtn = document.getElementById("account-btn");
+const accountBackdrop = document.getElementById("account-backdrop");
+
+function openAccount() {
+    accountPanel.hidden = false;
+    accountBackdrop.hidden = false;
+    accountBtn.setAttribute("aria-expanded", "true");
+    const first = accountPanel.querySelector("form:not([hidden]) input, #logout-btn:not([hidden])");
+    if (first && !(token && customer)) setTimeout(() => first.focus(), 50);
+}
+function closeAccount() {
+    accountPanel.hidden = true;
+    accountBackdrop.hidden = true;
+    accountBtn.setAttribute("aria-expanded", "false");
+    if (location.hash === "#account") history.replaceState(null, "", location.pathname + location.search);
+}
+function updateAccountButton() {
+    const label = document.getElementById("account-label");
+    label.textContent = token && customer ? String(customer.name || "").split(" ")[0] || t("nav.account") : t("acc.login");
+    accountBtn.classList.toggle("in", Boolean(token && customer));
+}
+accountBtn.addEventListener("click", () => accountPanel.hidden ? openAccount() : closeAccount());
+accountBackdrop.addEventListener("click", closeAccount);
+document.getElementById("account-close").addEventListener("click", closeAccount);
+document.getElementById("account-orders").addEventListener("click", closeAccount);
+document.addEventListener("keydown", e => { if (e.key === "Escape" && !accountPanel.hidden) closeAccount(); });
+window.addEventListener("hashchange", () => { if (location.hash === "#account") openAccount(); });
+
 function showAuth(type) {
     document.getElementById("login-form").hidden = type !== "login";
     document.getElementById("register-form").hidden = type !== "register";
@@ -98,6 +131,8 @@ function saveToken(data) {
     localStorage.setItem("customer_token", token);
     localStorage.setItem("customer_info", JSON.stringify(customer));
     showCustomerAccount();
+    updateAccountButton();
+    document.getElementById("checkout-message").textContent = "";
     loadOrders();
     if (trackedId) trackOrder(trackedId);
 }
@@ -113,6 +148,7 @@ function logout() {
     document.getElementById("register-form").hidden = true;
     document.getElementById("auth-message").textContent = t("acc.loggedOut");
     document.getElementById("orders-list").innerHTML = "";
+    updateAccountButton();
     if (window.loadPromo) loadPromo();  // no token: clears the promo block
 }
 
@@ -281,7 +317,7 @@ document.getElementById("checkout-form").addEventListener("submit", async functi
     const message = document.getElementById("checkout-message");
     if (!token || !customer) {
         message.textContent = t("co.login");
-        location.hash = "account";
+        openAccount();
         return;
     }
     if (!cart.length) {
@@ -500,6 +536,11 @@ async function loadOrders() {
                 </div>`;
         }).join("") || `<p class="muted">${escapeHtml(t("ord.none"))}</p>`;
     } catch (error) {
+        if (error.status === 401) {  // the saved login is no longer valid (for example the demo database was rebuilt)
+            logout();
+            document.getElementById("auth-message").textContent = t("acc.expired");
+            return;
+        }
         document.getElementById("orders-list").textContent = error.message;
     }
 }
@@ -528,6 +569,7 @@ markNav();
 
 // switching the language redraws everything that is built by JavaScript
 document.addEventListener("langchange", () => {
+    updateAccountButton();
     renderFilters();
     renderCatalog();
     renderCart();
@@ -543,6 +585,7 @@ window.changeQuantity = changeQuantity;
 window.payOrder = payOrder;
 window.trackOrder = trackOrder;
 
+updateAccountButton();
 loadCatalog().then(() => {
     renderCart();
     if (token && customer) {

@@ -1104,6 +1104,13 @@ def is_public(method, path):
             bool(re.match(r"^/api/customer/orders/FL-\d+/(approve|redo)$", path)))  # checks the customer token itself
 
 
+class FloretteServer(ThreadingHTTPServer):
+    """A browser opens many connections at once (page, styles, scripts, photos).
+    The default queue of 5 made Windows refuse some of them, so a script sometimes did not load."""
+    request_queue_size = 128
+    daemon_threads = True
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "FloretteIS/1.0"
 
@@ -1287,7 +1294,7 @@ def main():
     c.close()
     port = int(os.environ.get("PORT") or (sys.argv[1] if len(sys.argv) > 1 else 8081))
     host = os.environ.get("HOST") or "127.0.0.1"  # hosting sets HOST=0.0.0.0
-    srv = ThreadingHTTPServer((host, port), Handler)
+    srv = FloretteServer((host, port), Handler)
     print("Florette IS is running: http://127.0.0.1:%d   (stop with Ctrl+C)" % port)
     try:
         srv.serve_forever()

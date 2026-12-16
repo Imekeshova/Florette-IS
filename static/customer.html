@@ -6,7 +6,7 @@
 <title>Florette | Online shop</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-20 -20 40 40'%3E%3Cg fill='%23F2B2C2'%3E%3Cellipse cy='-9' rx='6.5' ry='9'/%3E%3Cellipse cy='-9' rx='6.5' ry='9' transform='rotate(72)'/%3E%3Cellipse cy='-9' rx='6.5' ry='9' transform='rotate(144)'/%3E%3Cellipse cy='-9' rx='6.5' ry='9' transform='rotate(216)'/%3E%3Cellipse cy='-9' rx='6.5' ry='9' transform='rotate(288)'/%3E%3C/g%3E%3Ccircle r='3.4' fill='%23B46A72'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/static/style.css?v=5">
-<link rel="stylesheet" href="/static/customer.css?v=5">
+<link rel="stylesheet" href="/static/customer.css?v=6">
 </head>
 <body data-page="shop">
 <canvas id="petals" aria-hidden="true"></canvas>
@@ -19,18 +19,68 @@
   <nav class="tabs" id="shop-tabs">
     <a href="#catalog" class="on" data-i18n="nav.catalog">Catalog</a>
     <a href="#cart"><span data-i18n="nav.cart">Cart</span> <span id="cart-count" class="count">0</span></a>
-    <a href="#account" data-i18n="nav.account">My account</a>
     <a href="#tracking" data-i18n="nav.track">Track order</a>
     <a href="/#home" data-i18n="nav.back">Back to system</a>
   </nav>
-  <div class="lang-switch" role="group" aria-label="Language">
-    <button type="button" data-lang="kk">KZ</button>
-    <button type="button" data-lang="ru">RU</button>
-    <button type="button" data-lang="en">EN</button>
+  <div class="top-right">
+    <div class="lang-switch" role="group" aria-label="Language">
+      <button type="button" data-lang="kk">KZ</button>
+      <button type="button" data-lang="ru">RU</button>
+      <button type="button" data-lang="en">EN</button>
+    </div>
+    <button type="button" id="account-btn" class="account-btn" aria-haspopup="dialog" aria-controls="account" aria-expanded="false">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7"/></svg>
+      <span id="account-label">My account</span>
+    </button>
   </div>
 </header>
 
+<!-- My account: opens from the button in the top right corner (outside <main> so it sits above the header) -->
+<section id="account" class="account-panel" role="dialog" aria-labelledby="account-title" hidden>
+  <div class="panel-head"><h2 id="account-title" data-i18n="acc.title">My account</h2><button type="button" class="chat-close" id="account-close" aria-label="Close">×</button></div>
+  <div class="card">
+    <div class="periods auth-tabs">
+      <button type="button" class="pchip on" data-auth="login" onclick="showAuth('login')" data-i18n="acc.login">Login</button>
+      <button type="button" class="pchip" data-auth="register" onclick="showAuth('register')" data-i18n="acc.register">Register</button>
+    </div>
+
+    <form id="login-form">
+      <label for="li-phone" data-i18n="acc.phone">Phone number</label>
+      <input id="li-phone" name="phone" placeholder="+7 700 000 00 00" required>
+      <label for="li-pass" data-i18n="acc.password">Password</label>
+      <input id="li-pass" name="password" type="password" data-i18n-ph="acc.passwordPh" placeholder="Your password" required>
+      <button class="primary wide" type="submit" data-i18n="acc.login">Login</button>
+    </form>
+
+    <form id="register-form" hidden>
+      <label for="rg-name" data-i18n="acc.name">Full name</label>
+      <input id="rg-name" name="name" data-i18n-ph="acc.namePh" placeholder="Your name" required>
+      <label for="rg-phone" data-i18n="acc.phone">Phone number</label>
+      <input id="rg-phone" name="phone" placeholder="+7 700 000 00 00" required>
+      <label for="rg-pass" data-i18n="acc.password">Password</label>
+      <input id="rg-pass" name="password" type="password" minlength="8" data-i18n-ph="acc.newPassPh" placeholder="At least 8 characters" required>
+      <button class="primary wide" type="submit" data-i18n="acc.create">Create account</button>
+    </form>
+
+    <p id="auth-message" class="form-msg" aria-live="polite"></p>
+
+    <div id="account-profile" class="account-profile" hidden>
+      <h3><span data-i18n="acc.welcome">Welcome back,</span> <span id="profile-name"></span></h3>
+      <p class="muted"><span data-i18n="acc.phoneLabel">Phone:</span> <span id="profile-phone"></span></p>
+      <p class="muted" data-i18n="acc.signed">You are signed in. Your orders are listed on this page.</p>
+      <div id="my-promo"></div>
+      <div class="profile-actions">
+        <a class="btn" href="#my-orders" id="account-orders" data-i18n="acc.viewOrders">View my orders</a>
+        <button id="logout-btn" type="button" onclick="logout()" data-i18n="acc.logout">Logout</button>
+      </div>
+    </div>
+    <button id="logout-btn-fallback" hidden type="button" onclick="logout()">Logout</button>
+  </div>
+</section>
+<div class="account-backdrop" id="account-backdrop" hidden></div>
+
 <main>
+
   <div class="shop-intro">
     <h1 data-i18n="hero.title">Bouquets, made fresh in Almaty</h1>
     <p class="sub" data-i18n="hero.sub">Choose a bouquet, set the delivery time and approve a photo before the courier leaves.</p>
@@ -85,60 +135,16 @@
     <div id="payment-info" class="grid cards3"></div>
   </section>
 
-  <div class="grid two shop-two">
-    <section id="account" class="shop-section">
-      <div class="sec-head"><h2 data-i18n="acc.title">My account</h2></div>
-      <div class="card">
-        <div class="periods auth-tabs">
-          <button type="button" class="pchip on" data-auth="login" onclick="showAuth('login')" data-i18n="acc.login">Login</button>
-          <button type="button" class="pchip" data-auth="register" onclick="showAuth('register')" data-i18n="acc.register">Register</button>
-        </div>
-
-        <form id="login-form">
-          <label for="li-phone" data-i18n="acc.phone">Phone number</label>
-          <input id="li-phone" name="phone" placeholder="+7 700 000 00 00" required>
-          <label for="li-pass" data-i18n="acc.password">Password</label>
-          <input id="li-pass" name="password" type="password" data-i18n-ph="acc.passwordPh" placeholder="Your password" required>
-          <button class="primary wide" type="submit" data-i18n="acc.login">Login</button>
-        </form>
-
-        <form id="register-form" hidden>
-          <label for="rg-name" data-i18n="acc.name">Full name</label>
-          <input id="rg-name" name="name" data-i18n-ph="acc.namePh" placeholder="Your name" required>
-          <label for="rg-phone" data-i18n="acc.phone">Phone number</label>
-          <input id="rg-phone" name="phone" placeholder="+7 700 000 00 00" required>
-          <label for="rg-pass" data-i18n="acc.password">Password</label>
-          <input id="rg-pass" name="password" type="password" minlength="8" data-i18n-ph="acc.newPassPh" placeholder="At least 8 characters" required>
-          <button class="primary wide" type="submit" data-i18n="acc.create">Create account</button>
-        </form>
-
-        <p id="auth-message" class="form-msg" aria-live="polite"></p>
-
-        <div id="account-profile" class="account-profile" hidden>
-          <h3><span data-i18n="acc.welcome">Welcome back,</span> <span id="profile-name"></span></h3>
-          <p class="muted"><span data-i18n="acc.phoneLabel">Phone:</span> <span id="profile-phone"></span></p>
-          <p class="muted" data-i18n="acc.signed">You are signed in. Your orders are listed on this page.</p>
-          <div id="my-promo"></div>
-          <div class="profile-actions">
-            <a class="btn" href="#my-orders" data-i18n="acc.viewOrders">View my orders</a>
-            <button id="logout-btn" type="button" onclick="logout()" data-i18n="acc.logout">Logout</button>
-          </div>
-        </div>
-        <button id="logout-btn-fallback" hidden type="button" onclick="logout()">Logout</button>
-      </div>
-    </section>
-
-    <section id="tracking" class="shop-section">
-      <div class="sec-head"><h2 data-i18n="tr.title">Track your order</h2></div>
-      <div class="card">
-        <form id="tracking-form" class="track-row">
-          <input name="order_id" aria-label="Order ID" data-i18n-ph="tr.ph" placeholder="Order ID, for example FL-0001" required>
-          <button class="primary" type="submit" data-i18n="tr.btn">Track</button>
-        </form>
-        <div id="tracking-result"></div>
-      </div>
-    </section>
-  </div>
+  <section id="tracking" class="shop-section">
+    <div class="sec-head"><h2 data-i18n="tr.title">Track your order</h2></div>
+    <div class="card track-wrap">
+      <form id="tracking-form" class="track-row">
+        <input name="order_id" aria-label="Order ID" data-i18n-ph="tr.ph" placeholder="Order ID, for example FL-0001" required>
+        <button class="primary" type="submit" data-i18n="tr.btn">Track</button>
+      </form>
+      <div id="tracking-result"></div>
+    </div>
+  </section>
 
   <section id="my-orders" class="shop-section">
     <div class="sec-head"><h2 data-i18n="ord.title">My orders</h2></div>
@@ -171,8 +177,8 @@
 </div>
 
 <script src="/static/home.js?v=5"></script>
-<script src="/static/i18n.js?v=1"></script>
-<script src="/static/customer.js?v=5"></script>
+<script src="/static/i18n.js?v=2"></script>
+<script src="/static/customer.js?v=6"></script>
 <script src="/static/promo.js?v=2"></script>
 </body>
 </html>
