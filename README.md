@@ -1,67 +1,123 @@
-# Florette IS: prototype (Endterm, Part 3 and Part 4)
+# Florette IS: final exam project
 
-A small web system for **Florette**, a flower shop in the Turksib market, Almaty.
-It shows the core process from Part 2 (order → payment → making → photo approval → courier → delivery),
-a dashboard with KPIs, SQL analysis, and an AI review analysis.
+One working information system for **Florette**, a flower shop in the Turksib market, Almaty.
+ERP, supply chain, CRM, e-commerce, BI and AI all use **one shared SQLite database** (`florette.db`):
+data entered in one part shows up in the others.
 
-All historical orders, customers and phone numbers are **simulated** (fixed random seed). They are not real Florette sales.
+All orders, customers, phone numbers and reviews are **simulated or anonymous** (fixed random seed). They are not real Florette data.
 
-## How to run (Mac or Windows)
+## 1. How to open it
 
-You need only Python 3.8 or newer. There is nothing to install.
+You need only **Python 3.8 or newer**. There is nothing to install.
 
 ```
 python3 server.py
 ```
 
-Open http://127.0.0.1:8081 in the browser. Stop with Ctrl+C.
-On Windows use `python server.py`. On the first start the database `florette.db` is created automatically.
-To reset all data (for example before the demo), delete `florette.db` and `uploads/*` files and start again, or run `python3 seed.py`.
+On Windows use `python server.py`. The first start creates the database and the 20 promo codes automatically.
 
-## Login and roles
-
-The staff site (`/`) now asks for a login. Three roles:
-
-| Role | Login | What it can open |
-|---|---|---|
-| Customer | phone + password (page `/static/customer.html`) | catalog, cart, own orders |
-| Staff | `staff` / `staff123` | Orders, Catalog, Stock |
-| Manager | `manager` / `manager123` | everything: Dashboard, Customers, SQL analysis, Review AI |
-
-The server also checks the role: Staff gets 403 on manager pages. On the hosting set `STAFF_PASSWORD` and `MANAGER_PASSWORD` to change the demo passwords.
-
-## What is inside
-
-The final report is in the report folder: [Word](report/Florette_Endterm_Report.docx) and [PDF](report/Florette_Endterm_Report.pdf).
-
-| Tab | What it does |
+| Open this address | For whom |
 |---|---|
-| Dashboard | 6 KPIs, revenue by channel, deliveries per day, open orders, 2 decision tools |
-| Orders | order register, new order form, 6 status steps, photo approval, time stamps, late flag |
-| Catalog | 12 bouquets with fixed stems and price |
-| SQL analysis | 6 business questions with SQL, live results, own SELECT box |
-| Review AI | sentiment and topic analysis of 22 public 2GIS reviews, test on 41 reviews of another shop |
+| http://127.0.0.1:8081/static/customer.html | **Customer shop** (works on a phone) |
+| http://127.0.0.1:8081/ | **Staff and manager site** (login required) |
 
-Features that work live (for the demo):
-1. **Order intake**: create an order, the system gives a number (FL-0124) and takes the price from the catalog.
-2. **Status and time stamps**: buttons move the order through New, Paid, Being made, Photo approved, Picked up, Delivered. Orders awaiting pickup show a warning in Orders and Dashboard during the last 30 minutes before the delivery slot. Late orders turn red.
-3. **Photo approval rule**: the courier cannot take the order until a photo is attached and approved.
+Stop the server with `Ctrl+C`.
 
-## Files
+**Open it on a phone (same Wi-Fi as the laptop):** start with `HOST=0.0.0.0 python3 server.py` (Windows: `set HOST=0.0.0.0` first), then open `http://<laptop-IP>:8081/static/customer.html` on the phone.
 
-- `server.py`: web server and API (Python standard library only)
-- `seed.py`: creates `florette.db` with 120 simulated orders, 82 customers, 12 bouquets, 22 reviews
-- `sentiment.py`: review analysis (rule-based, Russian / Kazakh / English word lists) and the fair test
-- `queries.sql`: the 6 SQL queries
-- `data/orders_dataset.csv`, `data/catalog.csv`, `data/customers.csv`: the dataset (120 orders)
-- `data/reviews.json`: the 22 Florette reviews with our manual labels; `data/test_reviews.json`: 41 reviews of another shop used as a test
-- `static/`: the web pages (HTML, CSS, JavaScript)
+**Prepare the demo (once, with the server stopped):** `python3 demo_setup.py` gives one Sleeping customer a login (`+77083262705` / `demo1234`) so the CRM promo can be shown in the shop. Then start the server.
 
-## SQL without the website
+**Reset all data before the demo:** stop the server, delete `florette.db` and the files in `uploads/`, run `python3 demo_setup.py`, start again.
 
-Open `florette.db` in DB Browser for SQLite (free), open `queries.sql` and run the queries.
+## 2. Three roles and demo logins
 
-## Limits
+| Role | Login | Screens it can open |
+|---|---|---|
+| **Customer** (user) | Register in the shop with name, phone and a password of at least 8 characters, or log in with phone + password | Catalog, cart, checkout, test payment, order tracking, personal promo code, chat assistant |
+| **Staff** | `staff` / `staff123` | **Orders** (process them through all statuses, attach the photo), **Catalog**, **Stock** (restock, low-stock alert, reorder suggestion) |
+| **Manager** | `manager` / `manager123` | Everything staff can open **plus** **Dashboard**, **Customers (CRM)**, **SQL analysis**, **Review AI** |
 
-Statuses are set by staff (no courier app), there is no WhatsApp or Kaspi connection, no stock or freshness tracking.
-These parts are in the full system design in Part 2.
+The roles are enforced **on the server**, not only by hiding buttons:
+
+| Request | No login | Customer | Staff | Manager |
+|---|---|---|---|---|
+| Dashboard, CRM, SQL, reviews | 401 | 401 | **403** | 200 |
+| Orders, stock, restock, reorder list | 401 | 401 | 200 | 200 |
+| Shop, cart, create order, test payment | allowed | allowed | allowed | allowed |
+
+To change the demo passwords on a hosting service, set the environment variables `STAFF_PASSWORD` and `MANAGER_PASSWORD`.
+
+## 3. Where each exam requirement is
+
+| Part of the system | Where to see it | What it does |
+|---|---|---|
+| **Core data and ERP** | Staff site → Stock, Orders. Tables: `customers`, `products`, `suppliers`, `stock`, `orders`, `product_components`, `stock_movements` | A new order takes the flowers and packaging from stock automatically (database triggers) and adds to sales totals. An order that stock cannot cover is refused. |
+| **Main business process** | Staff site → Orders | Order → Paid → Being made → Photo approved → Picked up → Delivered. Every step has a time stamp. The courier cannot take the order before the photo is approved. Late orders turn red. |
+| **Supply chain** | Staff site → Stock | Low-stock alert, **reorder suggestion** (quantity, cost, message grouped by supplier) and a supplier list with delivery days (1 to 6 days). A restock button adds delivered goods to stock. |
+| **CRM** | Manager → Customers | Groups VIP / Regular / Sleeping / New calculated from orders, order history per customer, and an **automatic promo** `BACK10-<id>` (10% off, 30 days, one use) for the Sleeping group. |
+| **Customer screens** | `/static/customer.html` | Browse, cart, checkout with promo code, **test payment** (no real money), order tracking by number, my account. Responsive layout. |
+| **Dashboard** | Manager → Dashboard | KPI cards from the live database (delivered orders, revenue, average order, on-time %, late orders, average delivery minutes, repeat customers, rating), revenue by channel, top bouquets, open orders, low-stock list, and a **"Decisions this dashboard supports"** section with two what-if tools (couriers per peak day, flowers to buy before a holiday). |
+| **AI features** | Customer shop → chat assistant; Manager → Review AI | (1) Chat assistant finds bouquets from a free-text request in Russian, Kazakh or English (budget, flower, colour, occasion). (2) Review AI: sentiment and topic analysis of 22 Florette reviews, tested on 41 reviews of another shop. Rule-based, no internet or API key needed. |
+| **Users and roles** | Login screens | 3 roles: customer, staff, manager (see section 2). |
+
+## 4. How to test it (about 5 minutes)
+
+**A. The full story**
+
+1. Open the shop, **Register** a customer, choose *Luxury Flower Box 35* (48,000 ₸), quantity 2, address, time slot, and place the order. The order number appears (for example `FL-0124`).
+2. Click **Test payment** for that order: the status becomes *Paid*.
+3. Log in to the staff site as `staff`. In **Stock**, *Hat box* is now **LOW** (6 → 4) and appears in the reorder suggestion with supplier *Box Studio KZ* (3 days).
+4. In **Orders**, open the order and move it forward. Try *Photo approved* without a photo: the system **refuses**. Attach a JPG from `static/img`, then approve, pick up and deliver.
+5. Log in as `manager`: **Dashboard** shows the new order in *open orders* and the new low-stock item; after delivery the order count and revenue change.
+
+**B. Roles**
+
+6. Log in as `staff`: the tabs are only Orders, Catalog, Stock. Opening `/api/dashboard` with the staff token returns **403**.
+
+**C. CRM and AI**
+
+7. Manager → **Customers**: the Sleeping group has 20 customers, each with a promo code. In the shop log in as `+77083262705` / `demo1234` (after `demo_setup.py`): **My account** shows the personal code `BACK10-0001`. Click *Use at checkout*: the price drops by 10% (21,000 → 18,900 ₸ for *Pink Roses 15*) and the code cannot be used a second time.
+8. In the shop chat type: `розовые розы до 25000 на день рождения`. The assistant returns matching bouquets.
+
+**D. Automatic tests** (they use a temporary database; your `florette.db` is never touched)
+
+```
+python3 test_system.py     # 46 checks: ERP, stock triggers, order statuses, restart persistence
+python3 test_crm.py        # 22 checks: CRM groups, promo, supply chain
+python3 check_db.py        # database consistency checks
+```
+
+## 5. Data (made-up, anonymous)
+
+| Table | Records |
+|---|---|
+| orders | 120 historical + 3 demo |
+| customers | 85 |
+| products (bouquets) | 20, each with a fixed recipe in `product_components` (104 rows) |
+| stock items | 21 |
+| suppliers | 20 |
+| status log | 726 |
+| reviews | 22 |
+| promo codes | 20 (created automatically) |
+
+Files: `seed.py` builds the database, `data/*.csv` and `data/*.json` hold the same data for inspection, `queries.sql` has the 6 SQL analysis queries.
+
+## 6. Project files
+
+| File | Purpose |
+|---|---|
+| `server.py` | Web server, API, login and roles (Python standard library only) |
+| `inventory.py` | Stock, suppliers, recipes and the triggers that reduce stock |
+| `supply.py` | Low-stock alert and reorder suggestion |
+| `crm.py` | Customer groups, order history, automatic promo |
+| `chatbot.py` | Chat assistant (AI feature 1) |
+| `sentiment.py` | Review analysis (AI feature 2) |
+| `seed.py`, `check_db.py`, `demo_setup.py` | Database creation, checks, demo login for the promo story |
+| `test_system.py`, `test_crm.py` | Automated tests |
+| `static/` | Web pages: `index.html` (staff and manager), `customer.html` (shop) |
+| `report/`, `defense/` | Earlier endterm report and defense guide |
+| `TEAM.md` | Who did what |
+
+## 7. Limits
+
+Statuses are set by staff (no courier app). Payment is a **test mode** button, there is no Kaspi or WhatsApp connection. The AI features are rule-based, not a trained model. Roles use simple demo accounts: a real launch needs HTTPS and individual staff accounts.
