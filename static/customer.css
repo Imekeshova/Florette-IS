@@ -146,3 +146,8 @@ button.wide { width: 100%; margin-top: 8px; padding: 12px 18px; }
   .chat-fab { right: 14px; bottom: 14px; }
   .chat-panel { right: 10px; bottom: 80px; width: calc(100vw - 20px); height: min(60vh, 480px); }
 }
+
+/* CRM promo code (promo.js) */
+.promo-box { background: var(--blush-soft); border-radius: 14px; padding: 12px 14px; margin: 10px 0; font-size: 14px; line-height: 1.5; }
+.promo-box code { background: #fff; padding: 2px 8px; border-radius: 8px; font-weight: 700; }
+.promo-box .small-btn { margin-left: 6px; }

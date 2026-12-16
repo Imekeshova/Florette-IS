@@ -11,6 +11,7 @@ import os
 import random
 import sqlite3
 
+import crm
 import inventory
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -230,6 +231,7 @@ def build(db_path=None, write_csv=True):
     # suppliers, stock, recipes and the triggers that reduce stock after every new order.
     # This comes BEFORE the demo orders, so the 3 live orders below already take flowers from stock.
     inventory.upgrade(con)
+    crm.upgrade(con)  # promo code table (CRM part)
 
     # three live demo orders around "now", so the order board is not empty
     now = dt.datetime.now().replace(second=0, microsecond=0)

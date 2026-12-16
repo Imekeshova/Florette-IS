@@ -19,7 +19,9 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+import crm
 import inventory
+import supply
 import sentiment
 import chatbot
 
@@ -233,7 +235,7 @@ def api_dashboard(qs=None):
 
 TABLES = {"orders": "v_orders", "customers": "customers", "products": "products", "suppliers": "suppliers",
           "stock": "stock", "product_components": "product_components", "stock_movements": "stock_movements",
-          "status_log": "status_log", "reviews": "reviews"}
+          "status_log": "status_log", "reviews": "reviews", "promo_codes": "promo_codes"}
 
 
 def api_table(qs, limit=25):
@@ -312,8 +314,10 @@ def api_order(order_id):
     log = rows(c, "SELECT status, changed_at FROM status_log WHERE order_id = ? ORDER BY log_id", (order_id,))
     used = rows(c, """SELECT s.item_name, s.unit, -m.change AS used FROM stock_movements m JOIN stock s ON s.stock_id = m.stock_id
                       WHERE m.order_id = ? AND m.reason = 'sale' ORDER BY s.category, s.item_name""", (order_id,))
+    promo = rows(c, "SELECT code, discount_percent, discount_kzt FROM promo_codes WHERE used_order_id = ?", (order_id,))
     c.close()
     o = o[0]
+    o["promo"] = promo[0] if promo else None
     o["log"] = log
     o["stock_used"] = used
     o["next_status"] = STATUSES[STATUSES.index(o["status"]) + 1] if o["status"] != "Delivered" else None
@@ -360,11 +364,23 @@ def api_create_order(body):
                             (name, phone, channel, now_s())).lastrowid
         last = c.execute("SELECT MAX(CAST(substr(order_id, 4) AS INTEGER)) FROM orders").fetchone()[0] or 0
         oid = "FL-%04d" % (last + 1)
+        amount = p["price"] * qty
+        promo = (body.get("promo_code") or "").strip().upper()
+        discount = 0
+        if promo:  # CRM: personal promo code of this customer (see crm.py)
+            try:
+                pr = crm.check_promo(c, promo, cid)
+            except ValueError as e:
+                raise ApiError(str(e))
+            discount = int(round(amount * pr["discount_percent"] / 100.0))
+            amount -= discount
         # The database triggers (see inventory.py) take the flowers from stock when this row is inserted.
         c.execute("""INSERT INTO orders (order_id, customer_id, product_id, quantity, channel, amount, address, created_at,
                                          delivery_slot, status, photo_approved, is_demo)
                      VALUES (?,?,?,?,?,?,?,?,?,?,0,1)""",
-                  (oid, cid, pid, qty, channel, p["price"] * qty, address, now_s(), slot, "New"))
+                  (oid, cid, pid, qty, channel, amount, address, now_s(), slot, "New"))
+        if promo:
+            crm.use_promo(c, promo, oid, discount)
         c.execute("INSERT INTO status_log (order_id, status, changed_at) VALUES (?,?,?)", (oid, "New", now_s()))
         c.commit()
     except sqlite3.IntegrityError as e:
@@ -622,6 +638,53 @@ def api_restock(stock_id, body):
     return item
 
 
+def api_crm():
+    c = conn()
+    try:
+        return crm.overview(c)
+    finally:
+        c.close()
+
+
+def api_crm_customer(customer_id):
+    c = conn()
+    try:
+        card = crm.customer_card(c, customer_id)
+    finally:
+        c.close()
+    if not card:
+        raise ApiError("Customer not found", 404)
+    return card
+
+
+def customer_from_token(c, token):
+    s = c.execute("SELECT customer_id FROM customer_sessions WHERE token = ?", (token,)).fetchone() if token else None
+    if not s:
+        raise ApiError("Please log in.", 401)
+    return s["customer_id"]
+
+
+def api_customer_promo(token):
+    """The logged-in customer's own active promo code (shown in the shop and used at checkout)."""
+    c = conn()
+    try:
+        cid = customer_from_token(c, token)
+        crm.generate_promos(c)
+        p = c.execute("""SELECT code, discount_percent, valid_until FROM promo_codes
+                         WHERE customer_id = ? AND used_order_id IS NULL AND valid_until >= ?""", (cid, now_s())).fetchone()
+        return {"promo": dict(p) if p else None}
+    finally:
+        c.close()
+
+
+def api_reorder():
+    c = conn()
+    try:
+        return supply.suggestions(c)
+    finally:
+        c.close()
+
+
 def api_sql():
     out = []
     for q in QUERIES:
@@ -776,6 +839,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(api_customer_orders(token))
             if p == "/api/stock":
                 return self.send_json(api_stock())
+            if p == "/api/crm":
+                return self.send_json(api_crm())
+            m = re.match(r"^/api/crm/customers/(\d+)$", p)
+            if m:
+                return self.send_json(api_crm_customer(int(m.group(1))))
+            if p == "/api/customer/promo":
+                token = self.headers.get("Authorization", "").replace("Bearer ", "", 1).strip()
+                return self.send_json(api_customer_promo(token))
+            if p == "/api/supply/reorder":
+                return self.send_json(api_reorder())
             if p == "/api/sql":
                 return self.send_json(api_sql())
             if p == "/api/reviews":
@@ -833,6 +906,11 @@ def main():
         inventory.upgrade(c)
         c.close()
     ensure_customer_schema()
+    c = sqlite3.connect(DB)  # CRM: promo table and the automatic promo codes for the Sleeping group
+    c.row_factory = sqlite3.Row
+    crm.upgrade(c)
+    crm.generate_promos(c)
+    c.close()
     port = int(os.environ.get("PORT") or (sys.argv[1] if len(sys.argv) > 1 else 8081))
     srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     print("Florette IS is running: http://127.0.0.1:%d   (stop with Ctrl+C)" % port)

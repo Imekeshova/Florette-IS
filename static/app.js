@@ -368,6 +368,7 @@ async function renderStock() {
     '<div class="card kpi ' + (sm.low ? "bad" : "good") + '"><div class="label">Low stock</div><div class="value">' + sm.low + '</div><div class="hint">at or below the minimum</div></div>' +
     '<div class="card kpi"><div class="label">Stock value</div><div class="value">' + kzt(sm.value) + '</div><div class="hint">quantity x cost per unit</div></div>' +
     '<div class="card kpi"><div class="label">Suppliers</div><div class="value">' + sm.suppliers + '</div><div class="hint">in the supplier list</div></div></div>' +
+    '<div id="reorder"></div>' +
     '<div class="card" style="margin-bottom:16px"><h2>Stock</h2><table><tr><th>Item</th><th>Type</th><th class="num">In stock</th><th class="num">Minimum</th><th class="num">Cost / unit</th><th>Supplier</th><th>Updated</th><th></th></tr>' +
     r.items.map((i) => '<tr><td>' + esc(i.item_name) + '</td><td>' + esc(i.category) + '</td><td class="num ' + (i.level === "LOW" ? "red" : "") + '">' + num(i.quantity) + " " + esc(i.unit) + (i.level === "LOW" ? " · low" : "") + '</td><td class="num">' + num(i.min_quantity) + '</td><td class="num">' + num(i.unit_cost) + ' ₸</td><td>' + esc(i.supplier) + '<div class="muted small">delivery ' + i.lead_time_days + ' day(s)</div></td><td class="muted small">' + esc(i.updated_at) + '</td><td><button class="small-btn" data-restock="' + i.stock_id + '" data-name="' + esc(i.item_name) + '">+ Restock</button></td></tr>').join("") + "</table></div>" +
     '<div class="grid two"><div class="card"><h2>Last stock movements</h2><table><tr><th>Time</th><th>Item</th><th class="num">Change</th><th>Reason</th></tr>' +
@@ -387,6 +388,7 @@ async function renderStock() {
       } catch (e) { $("#m-err").textContent = e.message; }
     });
   }));
+  if (window.renderReorder) renderReorder();  // reorder suggestion block (crm.js, supply chain part)
 }
 
 /* ------------------------------------------------------------ SQL */

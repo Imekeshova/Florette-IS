@@ -204,11 +204,13 @@ document.getElementById("checkout-form").addEventListener("submit", async functi
     const form = new FormData(this);
     const deliverySlot = form.get("delivery_slot");
     const address = form.get("address");
+    const promoCode = String(form.get("promo_code") || "").trim();
     const created = [];
 
     try {
         // The existing server creates one bouquet type per order.
-        for (const item of cart) {
+        // A promo code (CRM part) is used once, so it goes only with the first bouquet of the cart.
+        for (const [index, item] of cart.entries()) {
             const result = await api("/orders", {
                 method: "POST",
                 body: JSON.stringify({
@@ -218,7 +220,8 @@ document.getElementById("checkout-form").addEventListener("submit", async functi
                     product_id: item.product_id,
                     quantity: item.quantity,
                     address,
-                    delivery_slot: deliverySlot
+                    delivery_slot: deliverySlot,
+                    promo_code: index === 0 ? promoCode : ""
                 })
             });
             created.push(result);
@@ -298,6 +301,7 @@ async function trackOrder(orderId) {
 async function loadOrders() {
     if (!token) return;
     try {
+        if (window.loadPromo) loadPromo();
         const data = await api("/customer/orders");
         const productById = new Map(products.map(p => [Number(p.product_id), p]));
         document.getElementById("orders-list").innerHTML = (data.orders || []).map(order => {

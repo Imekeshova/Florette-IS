@@ -60,9 +60,12 @@ def run_checks(db_path):
     add("Customer phone numbers are unique", q1("SELECT COUNT(*) - COUNT(DISTINCT phone) FROM customers") == 0)
 
     # ---- 4. consistency
+    # a used promo code (CRM, crm.py) makes the amount lower by the discount saved in promo_codes
+    disc = ("COALESCE((SELECT discount_kzt FROM promo_codes pc WHERE pc.used_order_id = o.order_id), 0)"
+            if "promo_codes" in names else "0")
     bad = q1("""SELECT COUNT(*) FROM orders o JOIN products p ON p.product_id=o.product_id
-                WHERE o.amount <> p.price * o.quantity""")
-    add("Order amount = catalog price x quantity", bad == 0, "%d wrong amounts" % bad if bad else "")
+                WHERE o.amount <> p.price * o.quantity - %s""" % disc)
+    add("Order amount = catalog price x quantity (minus promo discount)", bad == 0, "%d wrong amounts" % bad if bad else "")
     bad = q1("""SELECT COUNT(*) FROM orders o WHERE (SELECT status FROM status_log l WHERE l.order_id=o.order_id
                                                      ORDER BY log_id DESC LIMIT 1) IS NOT o.status""")
     add("Every order's status equals the last row of its status history", bad == 0, "%d differ" % bad if bad else "")
