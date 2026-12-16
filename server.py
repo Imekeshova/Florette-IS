@@ -505,8 +505,15 @@ def api_order(order_id):
     used = rows(c, """SELECT s.item_name, s.unit, -m.change AS used FROM stock_movements m JOIN stock s ON s.stock_id = m.stock_id
                       WHERE m.order_id = ? AND m.reason = 'sale' ORDER BY s.category, s.item_name""", (order_id,))
     promo = rows(c, "SELECT code, discount_percent, discount_kzt FROM promo_codes WHERE used_order_id = ?", (order_id,))
+    try:
+        note = c.execute("SELECT photo_note FROM orders WHERE order_id = ?", (order_id,)).fetchone()
+    except sqlite3.OperationalError:  # an older database without the column
+        note = None
+    shop_customer = has_shop_account(c, o[0]["customer_id"])
     c.close()
     o = o[0]
+    o["shop_customer"] = shop_customer
+    o["photo_note"] = note[0] if note else None
     o["promo"] = promo[0] if promo else None
     o["log"] = log
     o["stock_used"] = used
@@ -586,6 +593,16 @@ def api_create_order(body):
     return api_order(oid)
 
 
+def has_shop_account(c, customer_id):
+    """True if the customer registered in the online shop. Such customers approve the bouquet photo
+    themselves; for Instagram / WhatsApp / phone customers the staff confirm the approval for them."""
+    try:
+        r = c.execute("SELECT password_hash FROM customers WHERE customer_id = ?", (customer_id,)).fetchone()
+    except sqlite3.OperationalError:  # older database without customer accounts
+        return False
+    return bool(r and r[0])
+
+
 def api_advance(order_id):
     c = conn()
     c.execute("BEGIN IMMEDIATE")
@@ -602,6 +619,9 @@ def api_advance(order_id):
         if not o["photo_link"]:
             c.close()
             raise ApiError("Attach the photo of the finished bouquet first. The customer must approve it.")
+        if has_shop_account(c, o["customer_id"]):
+            c.close()
+            raise ApiError("This customer has a shop account: they approve the photo themselves in the shop (Track order).")
         c.execute("UPDATE orders SET photo_approved = 1 WHERE order_id = ?", (order_id,))
     if nxt == "Picked up":
         if not o["photo_approved"]:
@@ -653,6 +673,10 @@ def api_photo(order_id, body):
         c.close()
         raise ApiError("The link must start with http:// or https://")
     c.execute("UPDATE orders SET photo_link = ?, photo_approved = 0 WHERE order_id = ?", (link, order_id))
+    try:  # a new photo answers the customer's remake request
+        c.execute("UPDATE orders SET photo_note = NULL WHERE order_id = ?", (order_id,))
+    except sqlite3.OperationalError:
+        pass
     if o["status"] == "Photo approved":
         c.execute("UPDATE orders SET status = 'Being made' WHERE order_id = ?", (order_id,))
         c.execute("INSERT INTO status_log (order_id, status, changed_at) VALUES (?,?,?)",
@@ -766,13 +790,18 @@ def api_register(body):
     if len(password) < 6:
         raise ApiError("Password must contain at least 6 characters.")
     c = conn()
-    if c.execute("SELECT 1 FROM customers WHERE phone = ?", (phone,)).fetchone():
+    old = c.execute("SELECT customer_id, name, password_hash FROM customers WHERE phone = ?", (phone,)).fetchone()
+    if old and old["password_hash"]:
         c.close()
         raise ApiError("An account with this phone number already exists.", 409)
     salt = secrets.token_hex(16)
     digest = _password_digest(password, salt)
-    cid = c.execute("INSERT INTO customers (name, phone, first_channel, created_at, password_salt, password_hash) VALUES (?,?,?,?,?,?)",
-                    (name, phone, "Walk-in", now_s(), salt, digest)).lastrowid
+    if old:  # an earlier Instagram / WhatsApp / phone customer: the new account keeps their order history and promo
+        cid, name = old["customer_id"], old["name"]
+        c.execute("UPDATE customers SET password_salt = ?, password_hash = ? WHERE customer_id = ?", (salt, digest, cid))
+    else:
+        cid = c.execute("INSERT INTO customers (name, phone, first_channel, created_at, password_salt, password_hash) VALUES (?,?,?,?,?,?)",
+                        (name, phone, "Walk-in", now_s(), salt, digest)).lastrowid
     token = secrets.token_urlsafe(32)
     c.execute("INSERT INTO customer_sessions (token, customer_id, created_at) VALUES (?,?,?)", (token, cid, now_s()))
     c.commit()
@@ -810,7 +839,7 @@ def api_customer_orders(token):
     if not session:
         c.close()
         raise ApiError("Session expired. Please log in again.", 401)
-    result = rows(c, "SELECT order_id, product_id, quantity, amount, address, created_at, delivery_slot, status, photo_link FROM orders WHERE customer_id = ? ORDER BY created_at DESC",
+    result = rows(c, "SELECT order_id, product_id, quantity, amount, address, created_at, delivery_slot, status, photo_link, photo_approved FROM orders WHERE customer_id = ? ORDER BY created_at DESC",
                   (session["customer_id"],))
     c.close()
     return {"orders": result}
@@ -924,6 +953,46 @@ def customer_from_token(c, token):
     return s["customer_id"]
 
 
+def ensure_photo_schema():
+    """orders.photo_note: what the customer asked to change after seeing the bouquet photo."""
+    c = sqlite3.connect(DB)
+    cols = [r[1] for r in c.execute("PRAGMA table_info(orders)")]
+    if "photo_note" not in cols:
+        c.execute("ALTER TABLE orders ADD COLUMN photo_note TEXT")
+        c.commit()
+    c.close()
+
+
+def api_customer_photo(token, order_id, decision, body):
+    """The customer approves the bouquet photo in the shop, or asks the florist to remake it.
+    Only after approval can the courier pick the order up (see api_advance)."""
+    c = conn()
+    try:
+        c.execute("BEGIN IMMEDIATE")
+        cid = customer_from_token(c, token)
+        o = c.execute("SELECT * FROM orders WHERE order_id = ?", (order_id,)).fetchone()
+        if not o or o["customer_id"] != cid:
+            raise ApiError("Order not found.", 404)
+        if o["status"] != "Being made" or not o["photo_link"] or o["photo_approved"]:
+            raise ApiError("There is no new bouquet photo to check for this order.")
+        if decision == "approve":
+            t = now_s()
+            c.execute("UPDATE orders SET photo_approved = 1, photo_note = NULL, status = 'Photo approved' WHERE order_id = ?",
+                      (order_id,))
+            c.execute("INSERT INTO status_log (order_id, status, changed_at) VALUES (?,?,?)", (order_id, "Photo approved", t))
+        else:
+            note = (body.get("comment") or "").strip()[:300] or "Please make the bouquet again."
+            c.execute("UPDATE orders SET photo_link = NULL, photo_approved = 0, photo_note = ? WHERE order_id = ?",
+                      (note, order_id))
+        c.commit()
+    except Exception:
+        c.rollback()
+        raise
+    finally:
+        c.close()
+    return api_order(order_id)
+
+
 def api_customer_promo(token):
     """The logged-in customer's own active promo code (shown in the shop and used at checkout)."""
     c = conn()
@@ -1030,8 +1099,9 @@ def is_public(method, path):
                 path.startswith(("/static/", "/uploads/")) or
                 path in ("/api/catalog", "/api/customer/orders", "/api/customer/promo") or
                 bool(re.match(r"^/api/orders/FL-\d+$", path)))
-    return path in ("/api/auth/register", "/api/auth/login", "/api/staff/login", "/api/staff/logout",
-                    "/api/orders", "/api/payment/demo", "/api/chat")
+    return (path in ("/api/auth/register", "/api/auth/login", "/api/staff/login", "/api/staff/logout",
+                     "/api/orders", "/api/payment/demo", "/api/chat") or
+            bool(re.match(r"^/api/customer/orders/FL-\d+/(approve|redo)$", path)))  # checks the customer token itself
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1163,6 +1233,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(api_staff_logout(self.bearer()))
             if p == "/api/payment/demo":
                 return self.send_json(api_demo_payment(body))
+            m = re.match(r"^/api/customer/orders/(FL-\d+)/(approve|redo)$", p)
+            if m:
+                return self.send_json(api_customer_photo(self.bearer(), m.group(1), m.group(2), body))
             if p == "/api/orders":
                 return self.send_json(api_create_order(body), 201)
             m = re.match(r"^/api/orders/(FL-\d+)/(advance|photo)$", p)
@@ -1206,6 +1279,7 @@ def main():
         c.close()
     ensure_customer_schema()
     ensure_staff_schema()
+    ensure_photo_schema()
     c = sqlite3.connect(DB)  # CRM: promo table and the automatic promo codes for the Sleeping group
     c.row_factory = sqlite3.Row
     crm.upgrade(c)

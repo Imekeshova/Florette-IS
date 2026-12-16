@@ -6,7 +6,7 @@
 <title>Florette | Online shop</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-20 -20 40 40'%3E%3Cg fill='%23F2B2C2'%3E%3Cellipse cy='-9' rx='6.5' ry='9'/%3E%3Cellipse cy='-9' rx='6.5' ry='9' transform='rotate(72)'/%3E%3Cellipse cy='-9' rx='6.5' ry='9' transform='rotate(144)'/%3E%3Cellipse cy='-9' rx='6.5' ry='9' transform='rotate(216)'/%3E%3Cellipse cy='-9' rx='6.5' ry='9' transform='rotate(288)'/%3E%3C/g%3E%3Ccircle r='3.4' fill='%23B46A72'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/static/style.css?v=5">
-<link rel="stylesheet" href="/static/customer.css?v=3">
+<link rel="stylesheet" href="/static/customer.css?v=5">
 </head>
 <body data-page="shop">
 <canvas id="petals" aria-hidden="true"></canvas>
@@ -17,93 +17,111 @@
     Florette <small>online shop</small>
   </a>
   <nav class="tabs" id="shop-tabs">
-    <a href="#catalog" class="on">Catalog</a>
-    <a href="#cart">Cart <span id="cart-count" class="count">0</span></a>
-    <a href="#account">My account</a>
-    <a href="#tracking">Track order</a>
-    <a href="/#home">Back to system</a>
+    <a href="#catalog" class="on" data-i18n="nav.catalog">Catalog</a>
+    <a href="#cart"><span data-i18n="nav.cart">Cart</span> <span id="cart-count" class="count">0</span></a>
+    <a href="#account" data-i18n="nav.account">My account</a>
+    <a href="#tracking" data-i18n="nav.track">Track order</a>
+    <a href="/#home" data-i18n="nav.back">Back to system</a>
   </nav>
-  <div class="pill-note">Almaty</div>
+  <div class="lang-switch" role="group" aria-label="Language">
+    <button type="button" data-lang="kk">KZ</button>
+    <button type="button" data-lang="ru">RU</button>
+    <button type="button" data-lang="en">EN</button>
+  </div>
 </header>
 
 <main>
   <div class="shop-intro">
-    <h1>Bouquets, made fresh in Almaty</h1>
-    <p class="sub">Choose a bouquet, set the delivery time and approve a photo before the courier leaves.</p>
+    <h1 data-i18n="hero.title">Bouquets, made fresh in Almaty</h1>
+    <p class="sub" data-i18n="hero.sub">Choose a bouquet, set the delivery time and approve a photo before the courier leaves.</p>
   </div>
 
   <section id="catalog" class="shop-section">
-    <div class="sec-head"><h2>Our flower collection</h2></div>
+    <div class="sec-head"><h2 data-i18n="catalog.title">Our flower collection</h2></div>
+    <div class="card shop-filters" id="shop-filters">
+      <div class="filter-row">
+        <input id="f-search" type="search" data-i18n-ph="filter.search" placeholder="Search: rose, tulip, peony..." autocomplete="off" aria-label="Search">
+        <select id="f-price" aria-label="Price"></select>
+        <select id="f-flower" aria-label="Flower"></select>
+        <select id="f-sort" aria-label="Sort"></select>
+      </div>
+      <div class="filter-row colors">
+        <span class="muted small" data-i18n="filter.color">Color:</span>
+        <div id="f-colors" class="color-chips"></div>
+        <span id="f-count" class="muted small found"></span>
+        <button type="button" id="f-reset" class="link-btn" data-i18n="filter.reset">Reset</button>
+      </div>
+    </div>
     <div id="product-list" class="grid catalog"></div>
   </section>
 
   <div class="grid two shop-two">
     <section id="cart" class="shop-section">
-      <div class="sec-head"><h2>Shopping cart</h2></div>
+      <div class="sec-head"><h2 data-i18n="cart.title">Shopping cart</h2></div>
       <div class="card">
         <div id="cart-items"></div>
-        <div class="cart-total-row"><span class="muted">Total</span><strong id="cart-total">0 ₸</strong></div>
+        <div class="cart-total-row"><span class="muted" data-i18n="cart.total">Total</span><strong id="cart-total">0 ₸</strong></div>
       </div>
     </section>
 
     <section id="checkout" class="shop-section">
-      <div class="sec-head"><h2>Checkout</h2></div>
+      <div class="sec-head"><h2 data-i18n="co.title">Checkout</h2></div>
       <form id="checkout-form" class="card">
-        <label for="co-address">Delivery address</label>
-        <input id="co-address" name="address" placeholder="Street, house, apartment" required>
-        <label for="co-slot">Delivery date and time</label>
+        <label for="co-address" data-i18n="co.address">Delivery address</label>
+        <input id="co-address" name="address" data-i18n-ph="co.addressPh" placeholder="Street, house, apartment" required>
+        <label for="co-slot" data-i18n="co.slot">Delivery date and time</label>
         <input id="co-slot" name="delivery_slot" type="datetime-local" required>
-        <label for="co-promo">Promo code (optional)</label>
-        <input id="co-promo" name="promo_code" placeholder="For example BACK10-0012" autocomplete="off">
-        <button class="primary wide" type="submit">Place order</button>
+        <label for="co-promo" data-i18n="co.promo">Promo code (optional)</label>
+        <input id="co-promo" name="promo_code" data-i18n-ph="co.promoPh" placeholder="For example BACK10-0012" autocomplete="off">
+        <button class="primary wide" type="submit" data-i18n="co.place">Place order</button>
         <p id="checkout-message" class="form-msg" aria-live="polite"></p>
       </form>
     </section>
   </div>
 
   <section id="payment" class="shop-section">
-    <div class="sec-head"><h2>Test payment</h2></div>
-    <div class="note blue">Payment is simulated. No real money will be charged.</div>
+    <div class="sec-head"><h2 data-i18n="pay.title">Test payment</h2></div>
+    <div class="note blue" data-i18n="pay.note">Payment is simulated. No real money will be charged.</div>
     <div id="payment-info" class="grid cards3"></div>
   </section>
 
   <div class="grid two shop-two">
     <section id="account" class="shop-section">
-      <div class="sec-head"><h2>My account</h2></div>
+      <div class="sec-head"><h2 data-i18n="acc.title">My account</h2></div>
       <div class="card">
         <div class="periods auth-tabs">
-          <button type="button" class="pchip on" data-auth="login" onclick="showAuth('login')">Login</button>
-          <button type="button" class="pchip" data-auth="register" onclick="showAuth('register')">Register</button>
+          <button type="button" class="pchip on" data-auth="login" onclick="showAuth('login')" data-i18n="acc.login">Login</button>
+          <button type="button" class="pchip" data-auth="register" onclick="showAuth('register')" data-i18n="acc.register">Register</button>
         </div>
 
         <form id="login-form">
-          <label for="li-phone">Phone number</label>
+          <label for="li-phone" data-i18n="acc.phone">Phone number</label>
           <input id="li-phone" name="phone" placeholder="+7 700 000 00 00" required>
-          <label for="li-pass">Password</label>
-          <input id="li-pass" name="password" type="password" placeholder="Your password" required>
-          <button class="primary wide" type="submit">Login</button>
+          <label for="li-pass" data-i18n="acc.password">Password</label>
+          <input id="li-pass" name="password" type="password" data-i18n-ph="acc.passwordPh" placeholder="Your password" required>
+          <button class="primary wide" type="submit" data-i18n="acc.login">Login</button>
         </form>
 
         <form id="register-form" hidden>
-          <label for="rg-name">Full name</label>
-          <input id="rg-name" name="name" placeholder="Your name" required>
-          <label for="rg-phone">Phone number</label>
+          <label for="rg-name" data-i18n="acc.name">Full name</label>
+          <input id="rg-name" name="name" data-i18n-ph="acc.namePh" placeholder="Your name" required>
+          <label for="rg-phone" data-i18n="acc.phone">Phone number</label>
           <input id="rg-phone" name="phone" placeholder="+7 700 000 00 00" required>
-          <label for="rg-pass">Password</label>
-          <input id="rg-pass" name="password" type="password" minlength="8" placeholder="At least 8 characters" required>
-          <button class="primary wide" type="submit">Create account</button>
+          <label for="rg-pass" data-i18n="acc.password">Password</label>
+          <input id="rg-pass" name="password" type="password" minlength="8" data-i18n-ph="acc.newPassPh" placeholder="At least 8 characters" required>
+          <button class="primary wide" type="submit" data-i18n="acc.create">Create account</button>
         </form>
 
         <p id="auth-message" class="form-msg" aria-live="polite"></p>
 
         <div id="account-profile" class="account-profile" hidden>
-          <h3>Welcome back, <span id="profile-name"></span></h3>
-          <p class="muted">Phone: <span id="profile-phone"></span></p>
-          <p class="muted">You are signed in. Your orders are listed on this page.</p>
+          <h3><span data-i18n="acc.welcome">Welcome back,</span> <span id="profile-name"></span></h3>
+          <p class="muted"><span data-i18n="acc.phoneLabel">Phone:</span> <span id="profile-phone"></span></p>
+          <p class="muted" data-i18n="acc.signed">You are signed in. Your orders are listed on this page.</p>
           <div id="my-promo"></div>
           <div class="profile-actions">
-            <a class="btn" href="#my-orders">View my orders</a>
-            <button id="logout-btn" type="button" onclick="logout()">Logout</button>
+            <a class="btn" href="#my-orders" data-i18n="acc.viewOrders">View my orders</a>
+            <button id="logout-btn" type="button" onclick="logout()" data-i18n="acc.logout">Logout</button>
           </div>
         </div>
         <button id="logout-btn-fallback" hidden type="button" onclick="logout()">Logout</button>
@@ -111,11 +129,11 @@
     </section>
 
     <section id="tracking" class="shop-section">
-      <div class="sec-head"><h2>Track your order</h2></div>
+      <div class="sec-head"><h2 data-i18n="tr.title">Track your order</h2></div>
       <div class="card">
         <form id="tracking-form" class="track-row">
-          <input name="order_id" aria-label="Order ID" placeholder="Order ID, for example FL-0001" required>
-          <button class="primary" type="submit">Track</button>
+          <input name="order_id" aria-label="Order ID" data-i18n-ph="tr.ph" placeholder="Order ID, for example FL-0001" required>
+          <button class="primary" type="submit" data-i18n="tr.btn">Track</button>
         </form>
         <div id="tracking-result"></div>
       </div>
@@ -123,15 +141,15 @@
   </div>
 
   <section id="my-orders" class="shop-section">
-    <div class="sec-head"><h2>My orders</h2></div>
+    <div class="sec-head"><h2 data-i18n="ord.title">My orders</h2></div>
     <div id="orders-list" class="grid cards3"></div>
   </section>
 </main>
 
-<footer class="foot">Florette · Turksib market, Suyunbay Ave. 251/7, Almaty</footer>
+<footer class="foot" data-i18n="footer">Florette · Turksib market, Suyunbay Ave. 251/7, Almaty</footer>
 
 <!-- Bouquet assistant chatbot -->
-<button type="button" id="chat-fab" class="chat-fab" aria-label="Open bouquet assistant" title="Помощник по букетам">
+<button type="button" id="chat-fab" class="chat-fab" aria-label="Open bouquet assistant" title="Florette assistant">
   <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
     <path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H5l-3 3V11.5A8.5 8.5 0 1 1 21 11.5z"/>
   </svg>
@@ -139,21 +157,22 @@
 <div id="chat-panel" class="chat-panel" hidden>
   <div class="chat-head">
     <div>
-      <strong>Florette assistant</strong>
-      <div class="chat-sub">Подберу букет по бюджету, цвету или поводу</div>
+      <strong data-i18n="chat.title">Florette assistant</strong>
+      <div class="chat-sub" data-i18n="chat.sub">I can pick a bouquet by budget, color or occasion</div>
     </div>
     <button type="button" id="chat-close" class="chat-close" aria-label="Close">×</button>
   </div>
   <div id="chat-messages" class="chat-messages" role="log" aria-live="polite"></div>
   <div id="chat-suggestions" class="chat-suggestions"></div>
   <form id="chat-form" class="chat-form">
-    <input id="chat-input" type="text" placeholder="Например: розы до 20 000" autocomplete="off" maxlength="400">
-    <button type="submit" class="primary" id="chat-send">Send</button>
+    <input id="chat-input" type="text" data-i18n-ph="chat.ph" placeholder="For example: roses up to 20 000" autocomplete="off" maxlength="400">
+    <button type="submit" class="primary" id="chat-send" data-i18n="chat.send">Send</button>
   </form>
 </div>
 
 <script src="/static/home.js?v=5"></script>
-<script src="/static/customer.js?v=4"></script>
-<script src="/static/promo.js?v=1"></script>
+<script src="/static/i18n.js?v=1"></script>
+<script src="/static/customer.js?v=5"></script>
+<script src="/static/promo.js?v=2"></script>
 </body>
 </html>

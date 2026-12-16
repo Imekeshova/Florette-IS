@@ -1,4 +1,4 @@
-﻿/* Florette IS front end: plain JavaScript, no libraries. */
+/* Florette IS front end: plain JavaScript, no libraries. */
 "use strict";
 
 const $ = (sel, root) => (root || document).querySelector(sel);
@@ -60,7 +60,8 @@ function openModal(html, wide) {
   $("#overlay").addEventListener("mousedown", (e) => { if (e.target.id === "overlay") closeModal(); });
 }
 
-function bqImg(id) { return "/static/img/bq" + (((id - 1) % 10) + 1) + ".jpg"; }
+// every catalog bouquet has its own photo p<id>.jpg (see static/img/CREDITS.md)
+function bqImg(id) { return id >= 1 && id <= 20 ? "/static/img/p" + id + ".jpg" : "/static/img/bq" + (((id - 1) % 10) + 1) + ".jpg"; }
 
 /* ------------------------------------------------------------ router */
 function showLogin(message) {
@@ -463,10 +464,12 @@ async function openOrder(id) {
     "<h3>Taken from stock</h3>" + (o.stock_used.length ? "<p class=\"muted small\">" + o.stock_used.map((x) => esc(x.item_name) + " <b>" + num(x.used) + "</b> " + esc(x.unit)).join(" · ") + "</p>" : '<p class="muted small">Nothing was taken from stock for this order (historical order from before the stock module).</p>') +
     "<h3>History</h3><ul class=\"timeline\">" + o.log.map((l) => "<li>" + esc(l.status) + '<span class="t">' + esc(l.changed_at) + "</span></li>").join("") + "</ul>" +
     "<h3>Bouquet photo (customer approval)</h3>" +
+    (o.photo_note ? '<div class="note rose"><b>The customer asked to remake the bouquet:</b> ' + esc(o.photo_note) + "<br>Make the changes and attach a new photo.</div>" : "") +
     (o.photo_link ? (/^\/uploads\//.test(o.photo_link) ? '<img class="photo-big" src="' + esc(o.photo_link) + '"><br>' : '<a href="' + esc(o.photo_link) + '" target="_blank" rel="noopener">Open photo link</a><br>') +
       (o.photo_approved ? '<span class="green">Approved by the customer</span>' : '<span class="muted">Waiting for customer approval</span>') : '<p class="muted">No photo yet. The florist adds a photo of the finished bouquet; the customer must approve it before the courier takes the order.</p>') +
     (canPhoto ? '<div class="form-grid" style="margin-top:10px"><div><label>Photo file</label><input type="file" id="ph-file" accept="image/*"></div><div><label>or photo link</label><input id="ph-link" placeholder="https://..."></div></div><button id="ph-save" style="margin-top:8px">Attach photo</button>' : "") +
-    '<div class="error" id="m-err"></div><div class="actions"><button id="m-close">Close</button>' + (o.next_status ? '<button class="primary" id="m-adv">' + (o.next_status === "Photo approved" ? "Customer approved the photo" : "Next: " + esc(o.next_status)) + "</button>" : "") + "</div>", true);
+    (o.next_status === "Photo approved" && o.shop_customer && o.photo_link ? '<p class="muted small">This customer ordered in the online shop, so they approve the photo themselves on the "Track order" page. The status changes as soon as they press "Approve".</p>' : "") +
+    '<div class="error" id="m-err"></div><div class="actions"><button id="m-close">Close</button>' + (o.next_status && !(o.next_status === "Photo approved" && o.shop_customer) ?'<button class="primary" id="m-adv">' + (o.next_status === "Photo approved" ? "Customer approved the photo" : "Next: " + esc(o.next_status)) + "</button>" : "") + "</div>", true);
   $("#m-close").addEventListener("click", closeModal);
   if ($("#m-adv")) $("#m-adv").addEventListener("click", async () => {
     try { await advance(id); } catch (e) { $("#m-err").textContent = e.message; }
