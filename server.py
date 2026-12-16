@@ -19,6 +19,9 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+import crm
+import inventory
+import supply
 import sentiment
 import chatbot
 import forecast
@@ -126,6 +129,7 @@ def conclusion(qid, rows):
 def conn():
     c = sqlite3.connect(DB, timeout=10)
     c.row_factory = sqlite3.Row
+    c.execute("PRAGMA foreign_keys = ON")
     return c
 
 
@@ -370,7 +374,6 @@ def api_dashboard(qs=None):
             a["overdue"] = a["delivery_slot"] < n
     finally:
         c.close()
-
     done = (k["on_time"] or 0) + (k["late"] or 0)
     kpi_data = {
         "orders": k["orders"], "revenue": k["revenue"] or 0, "avg_order": k["avg_order"],
@@ -409,7 +412,9 @@ def api_dashboard(qs=None):
     }
 
 
-TABLES = {"orders": "v_orders", "customers": "customers", "products": "products", "status_log": "status_log", "reviews": "reviews"}
+TABLES = {"orders": "v_orders", "customers": "customers", "products": "products", "suppliers": "suppliers",
+          "stock": "stock", "product_components": "product_components", "stock_movements": "stock_movements",
+          "status_log": "status_log", "reviews": "reviews", "promo_codes": "promo_codes"}
 
 
 def api_table(qs, limit=25):
@@ -486,9 +491,14 @@ def api_order(order_id):
         c.close()
         raise ApiError("Order not found", 404)
     log = rows(c, "SELECT status, changed_at FROM status_log WHERE order_id = ? ORDER BY log_id", (order_id,))
+    used = rows(c, """SELECT s.item_name, s.unit, -m.change AS used FROM stock_movements m JOIN stock s ON s.stock_id = m.stock_id
+                      WHERE m.order_id = ? AND m.reason = 'sale' ORDER BY s.category, s.item_name""", (order_id,))
+    promo = rows(c, "SELECT code, discount_percent, discount_kzt FROM promo_codes WHERE used_order_id = ?", (order_id,))
     c.close()
     o = o[0]
+    o["promo"] = promo[0] if promo else None
     o["log"] = log
+    o["stock_used"] = used
     o["next_status"] = STATUSES[STATUSES.index(o["status"]) + 1] if o["status"] != "Delivered" else None
     return o
 
@@ -516,25 +526,52 @@ def api_create_order(body):
     if not 1 <= qty <= 20:
         raise ApiError("Quantity must be from 1 to 20.")
     c = conn()
-    p = c.execute("SELECT * FROM products WHERE product_id = ?", (pid,)).fetchone()
-    if not p:
+    try:
+        c.execute("BEGIN IMMEDIATE")  # one writer at a time: order number and stock stay consistent
+        p = c.execute("SELECT * FROM products WHERE product_id = ?", (pid,)).fetchone()
+        if not p:
+            raise ApiError("Unknown bouquet.")
+        short = stock_shortages(c, pid, qty)
+        if short:
+            raise ApiError("Not enough stock for %d x %s: %s." % (qty, p["name"], "; ".join(
+                "%s (need %d, have %d)" % (x["item_name"], x["need"], x["have"]) for x in short)), 409)
+        cust = c.execute("SELECT customer_id FROM customers WHERE phone = ?", (phone,)).fetchone()
+        if cust:
+            cid = cust["customer_id"]
+        else:
+            cid = c.execute("INSERT INTO customers (name, phone, first_channel, created_at) VALUES (?,?,?,?)",
+                            (name, phone, channel, now_s())).lastrowid
+        last = c.execute("SELECT MAX(CAST(substr(order_id, 4) AS INTEGER)) FROM orders").fetchone()[0] or 0
+        oid = "FL-%04d" % (last + 1)
+        amount = p["price"] * qty
+        promo = (body.get("promo_code") or "").strip().upper()
+        discount = 0
+        if promo:  # CRM: personal promo code of this customer (see crm.py)
+            try:
+                pr = crm.check_promo(c, promo, cid)
+            except ValueError as e:
+                raise ApiError(str(e))
+            discount = int(round(amount * pr["discount_percent"] / 100.0))
+            amount -= discount
+        # The database triggers (see inventory.py) take the flowers from stock when this row is inserted.
+        c.execute("""INSERT INTO orders (order_id, customer_id, product_id, quantity, channel, amount, address, created_at,
+                                         delivery_slot, status, photo_approved, is_demo)
+                     VALUES (?,?,?,?,?,?,?,?,?,?,0,1)""",
+                  (oid, cid, pid, qty, channel, amount, address, now_s(), slot, "New"))
+        if promo:
+            crm.use_promo(c, promo, oid, discount)
+        c.execute("INSERT INTO status_log (order_id, status, changed_at) VALUES (?,?,?)", (oid, "New", now_s()))
+        c.commit()
+    except sqlite3.IntegrityError as e:
+        c.rollback()
+        if "NOT_ENOUGH_STOCK" in str(e):
+            raise ApiError("Not enough stock for this bouquet.", 409)
+        raise ApiError("The order could not be saved: %s" % e)
+    except Exception:
+        c.rollback()
+        raise
+    finally:
         c.close()
-        raise ApiError("Unknown bouquet.")
-    cust = c.execute("SELECT customer_id FROM customers WHERE phone = ?", (phone,)).fetchone()
-    if cust:
-        cid = cust["customer_id"]
-    else:
-        cid = c.execute("INSERT INTO customers (name, phone, first_channel, created_at) VALUES (?,?,?,?)",
-                        (name, phone, channel, now_s())).lastrowid
-    last = c.execute("SELECT MAX(CAST(substr(order_id, 4) AS INTEGER)) FROM orders").fetchone()[0] or 0
-    oid = "FL-%04d" % (last + 1)
-    c.execute("""INSERT INTO orders (order_id, customer_id, product_id, quantity, channel, amount, address, created_at,
-                                     delivery_slot, status, photo_approved, is_demo)
-                 VALUES (?,?,?,?,?,?,?,?,?,?,0,1)""",
-              (oid, cid, pid, qty, channel, p["price"] * qty, address, now_s(), slot, "New"))
-    c.execute("INSERT INTO status_log (order_id, status, changed_at) VALUES (?,?,?)", (oid, "New", now_s()))
-    c.commit()
-    c.close()
     return api_order(oid)
 
 
@@ -720,13 +757,111 @@ def api_demo_payment(body):
     c.commit()
     c.close()
     return {"payment": "demo_success", "message": "Demo payment successful. No real money was charged.", "order": api_order(order_id)}
+def stock_shortages(c, pid, qty):
+    """Stock items that are not enough for qty bouquets of product pid."""
+    return rows(c, """SELECT s.item_name, s.unit, s.quantity AS have, pc.quantity * ? AS need
+                      FROM product_components pc JOIN stock s ON s.stock_id = pc.stock_id
+                      WHERE pc.product_id = ? AND s.quantity < pc.quantity * ? ORDER BY s.item_name""", (qty, pid, qty))
 
 
 def api_catalog():
     c = conn()
-    data = rows(c, "SELECT * FROM products ORDER BY price")
+    # available = how many bouquets of this kind the current stock allows (the scarcest item decides)
+    data = rows(c, """SELECT p.*, COALESCE((SELECT MIN(s.quantity / pc.quantity) FROM product_components pc
+                                            JOIN stock s ON s.stock_id = pc.stock_id
+                                            WHERE pc.product_id = p.product_id), 0) AS available
+                      FROM products p ORDER BY p.price""")
     c.close()
     return {"products": data}
+
+
+def api_stock():
+    c = conn()
+    items = rows(c, "SELECT * FROM v_stock ORDER BY (level = 'OK'), category, item_name")
+    suppliers = rows(c, """SELECT sp.*, (SELECT COUNT(*) FROM stock s WHERE s.supplier_id = sp.supplier_id) AS items
+                           FROM suppliers sp ORDER BY sp.name""")
+    moves = rows(c, """SELECT m.movement_id, m.created_at, s.item_name, s.unit, m.change, m.reason, m.order_id
+                       FROM stock_movements m JOIN stock s ON s.stock_id = m.stock_id
+                       ORDER BY m.movement_id DESC LIMIT 30""")
+    value = c.execute("SELECT COALESCE(SUM(quantity * unit_cost), 0) FROM stock").fetchone()[0]
+    c.close()
+    return {"items": items, "suppliers": suppliers, "movements": moves,
+            "summary": {"items": len(items), "low": sum(1 for i in items if i["level"] == "LOW"),
+                        "suppliers": len(suppliers), "value": value}}
+
+
+def api_restock(stock_id, body):
+    """A delivery from the supplier arrived: add it to stock (the trigger updates the quantity)."""
+    try:
+        qty = int(body.get("quantity"))
+    except (TypeError, ValueError):
+        raise ApiError("Enter the quantity as a whole number.")
+    if not 1 <= qty <= 100000:
+        raise ApiError("Quantity must be from 1 to 100000.")
+    c = conn()
+    try:
+        c.execute("BEGIN IMMEDIATE")
+        if not c.execute("SELECT 1 FROM stock WHERE stock_id = ?", (stock_id,)).fetchone():
+            raise ApiError("Stock item not found", 404)
+        c.execute("INSERT INTO stock_movements (stock_id, change, reason, order_id, created_at) VALUES (?,?,'restock',NULL,?)",
+                  (stock_id, qty, now_s()))
+        c.commit()
+    except Exception:
+        c.rollback()
+        raise
+    finally:
+        c.close()
+    c = conn()
+    item = rows(c, "SELECT * FROM v_stock WHERE stock_id = ?", (stock_id,))[0]
+    c.close()
+    return item
+
+
+def api_crm():
+    c = conn()
+    try:
+        return crm.overview(c)
+    finally:
+        c.close()
+
+
+def api_crm_customer(customer_id):
+    c = conn()
+    try:
+        card = crm.customer_card(c, customer_id)
+    finally:
+        c.close()
+    if not card:
+        raise ApiError("Customer not found", 404)
+    return card
+
+
+def customer_from_token(c, token):
+    s = c.execute("SELECT customer_id FROM customer_sessions WHERE token = ?", (token,)).fetchone() if token else None
+    if not s:
+        raise ApiError("Please log in.", 401)
+    return s["customer_id"]
+
+
+def api_customer_promo(token):
+    """The logged-in customer's own active promo code (shown in the shop and used at checkout)."""
+    c = conn()
+    try:
+        cid = customer_from_token(c, token)
+        crm.generate_promos(c)
+        p = c.execute("""SELECT code, discount_percent, valid_until FROM promo_codes
+                         WHERE customer_id = ? AND used_order_id IS NULL AND valid_until >= ?""", (cid, now_s())).fetchone()
+        return {"promo": dict(p) if p else None}
+    finally:
+        c.close()
+
+
+def api_reorder():
+    c = conn()
+    try:
+        return supply.suggestions(c)
+    finally:
+        c.close()
 
 
 def api_sql():
@@ -889,6 +1024,18 @@ class Handler(BaseHTTPRequestHandler):
             if p == "/api/customer/orders":
                 token = self.headers.get("Authorization", "").replace("Bearer ", "", 1).strip()
                 return self.send_json(api_customer_orders(token))
+            if p == "/api/stock":
+                return self.send_json(api_stock())
+            if p == "/api/crm":
+                return self.send_json(api_crm())
+            m = re.match(r"^/api/crm/customers/(\d+)$", p)
+            if m:
+                return self.send_json(api_crm_customer(int(m.group(1))))
+            if p == "/api/customer/promo":
+                token = self.headers.get("Authorization", "").replace("Bearer ", "", 1).strip()
+                return self.send_json(api_customer_promo(token))
+            if p == "/api/supply/reorder":
+                return self.send_json(api_reorder())
             if p == "/api/sql":
                 return self.send_json(api_sql())
             if p == "/api/reviews":
@@ -913,6 +1060,9 @@ class Handler(BaseHTTPRequestHandler):
                 if m.group(2) == "advance":
                     return self.send_json(api_advance(m.group(1)))
                 return self.send_json(api_photo(m.group(1), body))
+            m = re.match(r"^/api/stock/(\d+)/restock$", p)
+            if m:
+                return self.send_json(api_restock(int(m.group(1)), body))
             if p == "/api/sql/run":
                 cols, data = run_select(body.get("sql") or "")
                 return self.send_json({"columns": cols, "rows": data})
@@ -938,8 +1088,18 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     if not os.path.exists(DB):
         import seed
-        seed.build()
+        seed.build(DB)
+    else:  # an older florette.db: add suppliers / stock tables and triggers if they are missing
+        c = sqlite3.connect(DB)
+        c.execute("PRAGMA foreign_keys = ON")
+        inventory.upgrade(c)
+        c.close()
     ensure_customer_schema()
+    c = sqlite3.connect(DB)  # CRM: promo table and the automatic promo codes for the Sleeping group
+    c.row_factory = sqlite3.Row
+    crm.upgrade(c)
+    crm.generate_promos(c)
+    c.close()
     port = int(os.environ.get("PORT") or (sys.argv[1] if len(sys.argv) > 1 else 8081))
     srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     print("Florette IS is running: http://127.0.0.1:%d   (stop with Ctrl+C)" % port)

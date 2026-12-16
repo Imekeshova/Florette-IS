@@ -276,9 +276,25 @@ body:not([data-page="home"]) #petals { opacity: .4; }
 .urg-ok { background: var(--sage-soft); color: var(--sage-dark); }
 .scroll-x { overflow-x: auto; }
 
+/* CRM and supply chain (crm.js) */
+.gtag { display: inline-block; padding: 2px 9px; border-radius: 99px; font-size: 11.5px; font-weight: 700; }
+.g-vip { background: #F6E3B4; color: #7A5A12; }
+.g-regular { background: var(--sage-soft); color: var(--sage-dark); }
+.g-sleeping { background: var(--blush-soft); color: var(--rose-dark); }
+.g-new { background: var(--sky-soft); color: #44607a; }
+button.gcard { text-align: left; font: inherit; color: inherit; cursor: pointer; border: 2px solid transparent; }
+button.gcard.on { border-color: var(--night); }
+tr.click { cursor: pointer; }
+tr.click:hover td { background: var(--blush-soft); }
+.alert-pill { background: var(--rose-dark); color: #fff; border-radius: 99px; padding: 1px 7px; font-size: 10.5px; font-weight: 700; }
+.low-badge { display: inline-block; min-width: 18px; margin-left: 6px; padding: 0 5px; border-radius: 99px; background: var(--rose-dark); color: #fff; font-size: 11px; line-height: 18px; text-align: center; }
+.card.soft { background: rgba(255, 255, 255, .6); box-shadow: none; }
+.reorder-card code, .modal code, #crm-table code { background: var(--blush-soft); padding: 1px 7px; border-radius: 7px; font-size: 12.5px; }
+
 @media (max-width: 1040px) { .kpis-exec { grid-template-columns: repeat(2, 1fr); } .kpis-ops { grid-template-columns: repeat(3, 1fr); } }
 @media (max-width: 760px) {
   .kpis-exec, .kpis-ops, .insights-grid { grid-template-columns: 1fr; }
+  .grid.kpis[style] { grid-template-columns: repeat(2, 1fr) !important; }
   .top { flex-wrap: wrap; gap: 10px; }
   .tabs { display: flex; order: 3; width: 100%; overflow-x: auto; white-space: nowrap; }
   .bar-row { grid-template-columns: 110px 1fr 82px; font-size: 12.5px; }

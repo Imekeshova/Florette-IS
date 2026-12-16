@@ -53,6 +53,8 @@
         <input id="co-address" name="address" placeholder="Street, house, apartment" required>
         <label for="co-slot">Delivery date and time</label>
         <input id="co-slot" name="delivery_slot" type="datetime-local" required>
+        <label for="co-promo">Promo code (optional)</label>
+        <input id="co-promo" name="promo_code" placeholder="For example BACK10-0012" autocomplete="off">
         <button class="primary wide" type="submit">Place order</button>
         <p id="checkout-message" class="form-msg" aria-live="polite"></p>
       </form>
@@ -98,6 +100,7 @@
           <h3>Welcome back, <span id="profile-name"></span></h3>
           <p class="muted">Phone: <span id="profile-phone"></span></p>
           <p class="muted">You are signed in. Your orders are listed on this page.</p>
+          <div id="my-promo"></div>
           <div class="profile-actions">
             <a class="btn" href="#my-orders">View my orders</a>
             <button id="logout-btn" type="button" onclick="logout()">Logout</button>
@@ -150,6 +153,7 @@
 </div>
 
 <script src="/static/home.js?v=5"></script>
-<script src="/static/customer.js?v=3"></script>
+<script src="/static/customer.js?v=4"></script>
+<script src="/static/promo.js?v=1"></script>
 </body>
 </html>
