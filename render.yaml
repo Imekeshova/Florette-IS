@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: florette-is
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python server.py
+    healthCheckPath: /static/customer.html
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: TZ
+        value: Asia/Almaty
+      - key: STAFF_PASSWORD
+        sync: false
