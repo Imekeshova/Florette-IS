@@ -152,6 +152,18 @@ def test_suite_c_http(db_path):
             assert 'data-tab="crm"' in html
             assert 'data-tab="stock"' in html
 
+        # Staff screens need a login now: log in as the manager (sees everything).
+        server.ensure_staff_schema()
+        login = urllib.request.Request(
+            base + "/api/staff/login",
+            data=json.dumps({"username": "manager", "password": "manager123"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(login) as r:
+            token = json.loads(r.read().decode("utf-8"))["token"]
+        auth = {"Authorization": "Bearer " + token}
+
         for path in (
             "/api/dashboard",
             "/api/forecast?horizon=14&scenario=holiday",
@@ -161,7 +173,7 @@ def test_suite_c_http(db_path):
             "/api/reviews",
             "/api/orders",
         ):
-            with urllib.request.urlopen(base + path) as r:
+            with urllib.request.urlopen(urllib.request.Request(base + path, headers=auth)) as r:
                 assert r.status == 200
                 data = json.loads(r.read().decode("utf-8"))
                 assert isinstance(data, dict)

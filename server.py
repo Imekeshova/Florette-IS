@@ -162,7 +162,7 @@ class ApiError(Exception):
 
 def _hide_secrets(action, table, column, *_):
     if action == sqlite3.SQLITE_READ:
-        if table == "customer_sessions":
+        if table in ("customer_sessions", "staff_users", "staff_sessions"):
             return sqlite3.SQLITE_DENY
         if column in ("password_salt", "password_hash"):
             return sqlite3.SQLITE_IGNORE  # reads as NULL
@@ -663,6 +663,76 @@ def api_photo(order_id, body):
 
 
 
+# ------------------------------------------------------------------ STAFF SIDE (login with roles: staff / manager)
+# Demo accounts. On the hosting set STAFF_PASSWORD and MANAGER_PASSWORD to change the passwords.
+STAFF_ACCOUNTS = [
+    ("staff", "Staff", "staff", "STAFF_PASSWORD", "staff123"),
+    ("manager", "Manager", "manager", "MANAGER_PASSWORD", "manager123"),
+]
+# staff: orders, catalog, stock.  manager: everything (also dashboard, customers, SQL, reviews).
+STAFF_PATHS = (r"^/api/orders$", r"^/api/orders/FL-\d+(/(advance|photo))?$", r"^/api/stock$",
+               r"^/api/stock/\d+/restock$", r"^/api/supply/reorder$", r"^/api/catalog$")
+
+
+def ensure_staff_schema():
+    c = conn()
+    c.execute("""CREATE TABLE IF NOT EXISTS staff_users (
+        username TEXT PRIMARY KEY, display_name TEXT NOT NULL,
+        role TEXT NOT NULL CHECK (role IN ('staff','manager')),
+        password_salt TEXT NOT NULL, password_hash TEXT NOT NULL)""")
+    c.execute("""CREATE TABLE IF NOT EXISTS staff_sessions (
+        token TEXT PRIMARY KEY, username TEXT NOT NULL REFERENCES staff_users(username),
+        created_at TEXT NOT NULL)""")
+    for username, name, role, env, default in STAFF_ACCOUNTS:
+        salt = secrets.token_hex(16)
+        digest = _password_digest(os.environ.get(env) or default, salt)
+        c.execute("""INSERT INTO staff_users (username, display_name, role, password_salt, password_hash)
+                     VALUES (?,?,?,?,?) ON CONFLICT(username) DO UPDATE SET
+                     display_name=excluded.display_name, role=excluded.role,
+                     password_salt=excluded.password_salt, password_hash=excluded.password_hash""",
+                  (username, name, role, salt, digest))
+    c.commit()
+    c.close()
+
+
+def api_staff_login(body):
+    username = (body.get("username") or "").strip().lower()
+    password = body.get("password") or ""
+    c = conn()
+    u = c.execute("SELECT * FROM staff_users WHERE username = ?", (username,)).fetchone()
+    if not u or not hmac.compare_digest(_password_digest(password, u["password_salt"]), u["password_hash"]):
+        c.close()
+        raise ApiError("Incorrect username or password.", 401)
+    token = secrets.token_urlsafe(32)
+    c.execute("INSERT INTO staff_sessions (token, username, created_at) VALUES (?,?,?)", (token, username, now_s()))
+    c.commit()
+    c.close()
+    return {"token": token, "user": {"username": username, "name": u["display_name"], "role": u["role"]}}
+
+
+def staff_from_token(token):
+    if not token:
+        return None
+    c = conn()
+    u = c.execute("""SELECT u.username, u.display_name AS name, u.role FROM staff_sessions s
+                     JOIN staff_users u ON u.username = s.username WHERE s.token = ?""", (token,)).fetchone()
+    c.close()
+    return dict(u) if u else None
+
+
+def api_staff_logout(token):
+    c = conn()
+    c.execute("DELETE FROM staff_sessions WHERE token = ?", (token,))
+    c.commit()
+    c.close()
+    return {"ok": True}
+
+
+def role_needed(path):
+    """Lowest role that may call this path: 'staff' or 'manager'."""
+    return "staff" if any(re.match(p, path) for p in STAFF_PATHS) else "manager"
+
+
 # ------------------------------------------------------------------ CUSTOMER SIDE (demo authentication and payment)
 def ensure_customer_schema():
     """Add customer login fields without changing the existing course-project schema."""
@@ -956,10 +1026,12 @@ def api_chat(body):
 def is_public(method, path):
     """Pages and API calls a shop customer needs. Everything else is for staff."""
     if method == "GET":
-        return (path.startswith(("/static/", "/uploads/")) or
+        return (path in ("/", "/index.html", "/api/staff/me") or
+                path.startswith(("/static/", "/uploads/")) or
                 path in ("/api/catalog", "/api/customer/orders", "/api/customer/promo") or
                 bool(re.match(r"^/api/orders/FL-\d+$", path)))
-    return path in ("/api/auth/register", "/api/auth/login", "/api/orders", "/api/payment/demo", "/api/chat")
+    return path in ("/api/auth/register", "/api/auth/login", "/api/staff/login", "/api/staff/logout",
+                    "/api/orders", "/api/payment/demo", "/api/chat")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -996,22 +1068,18 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def staff_ok(self):
-        password = os.environ.get("STAFF_PASSWORD")
-        if not password:  # local run: no password, as before
-            return True
-        expected = "Basic " + base64.b64encode(("staff:" + password).encode("utf-8")).decode("ascii")
-        return hmac.compare_digest(self.headers.get("Authorization", "").encode("utf-8"), expected.encode("ascii"))
+    def bearer(self):
+        return self.headers.get("Authorization", "").replace("Bearer ", "", 1).strip()
 
     def route(self, method):
         u = urlparse(self.path)
         p, qs = u.path, parse_qs(u.query)
-        if not is_public(method, p) and not self.staff_ok():
-            self.send_response(401)
-            self.send_header("WWW-Authenticate", 'Basic realm="Florette staff"')
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-            return
+        if not is_public(method, p):
+            user = staff_from_token(self.bearer())
+            if not user:
+                return self.send_json({"error": "Please log in as Staff or Manager."}, 401)
+            if role_needed(p) == "manager" and user["role"] != "manager":
+                return self.send_json({"error": "This page is only for the Manager."}, 403)
         body = {}
         if method == "POST":
             n = int(self.headers.get("Content-Length") or 0)
@@ -1026,6 +1094,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_file(os.path.join(STATIC, p[len("/static/"):]))
             if p.startswith("/uploads/"):
                 return self.send_file(os.path.join(UPLOADS, p[len("/uploads/"):]))
+            if p == "/api/staff/me":
+                user = staff_from_token(self.bearer())
+                if not user:
+                    return self.send_json({"error": "Not logged in."}, 401)
+                return self.send_json({"user": user})
             if p == "/api/dashboard":
                 return self.send_json(api_dashboard(qs))
             if p == "/api/table":
@@ -1084,6 +1157,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(api_register(body), 201)
             if p == "/api/auth/login":
                 return self.send_json(api_login(body))
+            if p == "/api/staff/login":
+                return self.send_json(api_staff_login(body))
+            if p == "/api/staff/logout":
+                return self.send_json(api_staff_logout(self.bearer()))
             if p == "/api/payment/demo":
                 return self.send_json(api_demo_payment(body))
             if p == "/api/orders":
@@ -1128,6 +1205,7 @@ def main():
         inventory.upgrade(c)
         c.close()
     ensure_customer_schema()
+    ensure_staff_schema()
     c = sqlite3.connect(DB)  # CRM: promo table and the automatic promo codes for the Sleeping group
     c.row_factory = sqlite3.Row
     crm.upgrade(c)

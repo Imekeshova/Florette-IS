@@ -35,7 +35,16 @@ def check(title, ok, detail=None):
     print("  [%s] %s%s" % ("PASS" if ok else "FAIL", title, "" if ok else "  -> %s" % (detail,)))
 
 
+_mgr = []
+
+
 def call(method, path, body=None, token=None):
+    if token is None and not path.startswith("/staff/login"):
+        if not _mgr:
+            _mgr.append(json.loads(urllib.request.urlopen(urllib.request.Request(
+                BASE + "/staff/login", method="POST", headers={"Content-Type": "application/json"},
+                data=json.dumps({"username": "manager", "password": "manager123"}).encode())).read().decode())["token"])
+        token = _mgr[0]
     req = urllib.request.Request(BASE + path, method=method, data=json.dumps(body).encode() if body is not None else None,
                                  headers={"Content-Type": "application/json", **({"Authorization": "Bearer " + token} if token else {})})
     try:
@@ -48,6 +57,7 @@ def call(method, path, body=None, token=None):
 seed.build(DB, write_csv=False)
 c = sqlite3.connect(DB)
 c.row_factory = sqlite3.Row
+server.ensure_staff_schema()
 crm.upgrade(c)
 crm.generate_promos(c)
 c.close()
