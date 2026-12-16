@@ -1,6 +1,5 @@
 # Who did what (final exam)
 
-Replace every [name]. Each member should check their own row before the defense.
 
 | Member | Role | Work |
 |---|---|---|
