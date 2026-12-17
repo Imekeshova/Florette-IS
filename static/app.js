@@ -21,8 +21,13 @@ async function api(path, opts) {
   opts = opts || {};
   const token = sessionStorage.getItem(TOKEN_KEY);
   if (token) opts.headers = Object.assign({ Authorization: "Bearer " + token }, opts.headers || {});
-  const res = await fetch("/api" + path, opts);
-  const data = await res.json();
+  let res, data;
+  try {
+    res = await fetch("/api" + path, opts);
+    data = await res.json();
+  } catch (e) {
+    throw new Error("The server is starting. Please wait a minute and try again.");
+  }
   if (res.status === 401 && path !== "/staff/login") { sessionStorage.removeItem(TOKEN_KEY); currentUser = null; showLogin(data.error); }
   if (!res.ok) throw new Error(data.error || "Request failed");
   return data;
@@ -275,10 +280,10 @@ async function renderDashboard() {
   const todo = [];
   if (ls.connected && ls.count > 0) todo.push("reorder " + ls.count + " low stock item" + (ls.count > 1 ? "s" : "") + " now (" + esc(ls.items.slice(0, 2).map((x) => x.item_name).join(", ")) + (ls.count > 2 ? " and more" : "") + ")");
   else if (ls.connected) todo.push("no urgent reorder, stock is above the minimum");
-  if (bs) todo.push("keep enough flowers for <b>" + esc(bs.name) + "</b>, the best seller");
+  if (bs) todo.push("keep enough flowers for " + esc(bs.name) + ", the best seller");
   if (k.on_time_percent != null) todo.push(k.on_time_percent < 95 ? "only " + k.on_time_percent + " % of deliveries are on time, add a courier on busy days" : "deliveries are on time, keep the courier plan");
   const decisionLine = todo.length
-    ? '<div class="card" style="margin:0 0 16px;padding:12px 16px;border-left:4px solid #8E4A55"><b>Decision for today:</b> ' + todo.join("; ") + ".</div>"
+    ? '<div class="card" style="margin:0 0 16px;padding:12px 16px;border-left:4px solid #8E4A55"><b>Decision for today:</b> ' + todo.map((x) => "<span>" + x + "</span>").join("; ") + ".</div>"
     : "";
 
   const decisionGuide =
@@ -511,7 +516,7 @@ async function openNewOrder() {
   const local = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
   openModal('<h2>New order</h2><div class="form-grid">' +
     '<div><label>Customer name</label><input id="n-name"></div><div><label>Phone</label><input id="n-phone" placeholder="+7 777 000 00 00"></div>' +
-    '<div><label>Channel</label><select id="n-channel"><option>Instagram</option><option>WhatsApp</option><option>TikTok</option><option>Walk-in</option></select></div>' +
+    '<div><label>Channel</label><select id="n-channel"><option value="Instagram">Instagram</option><option value="WhatsApp">WhatsApp</option><option value="TikTok">TikTok</option><option value="Walk-in">Walk-in</option></select></div>' +
     '<div><label>Bouquet</label><select id="n-prod">' + cat.map((p) => '<option value="' + p.product_id + '" data-price="' + p.price + '">' + esc(p.name) + " (" + num(p.price) + " ₸)</option>").join("") + "</select></div>" +
     '<div class="full muted small" id="n-recipe"></div><div class="full small" id="n-stock"></div><div><label>Quantity</label><input id="n-qty" type="number" min="1" max="20" value="1"></div><div><label>Amount</label><input id="n-amount" disabled></div>' +
     '<div class="full"><label>Address</label><input id="n-addr"></div><div class="full"><label>Delivery date and time</label><input id="n-slot" type="datetime-local" value="' + local + '"></div></div>' +

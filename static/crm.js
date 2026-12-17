@@ -20,7 +20,7 @@ async function renderCrm() {
     '<div class="note blue"><b>Automatic promo for the ' + esc(pr.group) + " group.</b> Every customer who ordered only once and did not come back for 30 days gets a personal code <b>BACK10-…</b> (" + pr.percent + "% off one order, valid " + pr.days + " days). The system makes the codes by itself. " +
     "Codes made: <b>" + num(pr.codes) + "</b> · used: <b>" + num(pr.used) + "</b> · discount given: <b>" + kzt(pr.discount_given) + "</b>.</div>" +
     '<div class="card"><div class="toolbar" style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:10px"><input id="crm-q" placeholder="Search name or phone" value="' + esc(crmFilter.q) + '" style="width:260px;max-width:100%">' +
-    '<select id="crm-g" style="width:auto"><option value="">All groups</option>' + r.groups.map((g) => "<option" + (crmFilter.group === g.name ? " selected" : "") + ">" + esc(g.name) + "</option>").join("") + "</select></div><div id=\"crm-table\"></div></div>";
+    '<select id="crm-g" style="width:auto"><option value="">All groups</option>' + r.groups.map((g) => "<option value=\"" + esc(g.name) + "\"" + (crmFilter.group === g.name ? " selected" : "") + ">" + esc(g.name) + "</option>").join("") + "</select></div><div id=\"crm-table\"></div></div>";
   const draw = () => {
     const q = crmFilter.q.toLowerCase();
     const list = r.customers.filter((c) => (!crmFilter.group || c.customer_group === crmFilter.group) &&

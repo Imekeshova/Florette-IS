@@ -194,6 +194,18 @@ document.getElementById("register-form").addEventListener("submit", async functi
 document.getElementById("login-form").addEventListener("submit", async function(e) {
     e.preventDefault();
     const form = new FormData(this);
+    // Staff and managers sometimes log in here with their username (no digits): send them to the staff panel.
+    const login = String(form.get("phone") || "").trim();
+    if (/[a-z]/i.test(login) && !/\d{5,}/.test(login)) {
+        try {
+            const r = await api("/staff/login", { method: "POST", body: JSON.stringify({ username: login, password: form.get("password") }) });
+            sessionStorage.setItem("florette_staff_token", r.token);
+            location.href = "/";
+        } catch (error) {
+            document.getElementById("auth-message").textContent = t("acc.staffWrong");
+        }
+        return;
+    }
     try {
         const result = await api("/auth/login", {
             method: "POST",

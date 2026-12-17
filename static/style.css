@@ -299,3 +299,12 @@ tr.click:hover td { background: var(--blush-soft); }
   .tabs { display: flex; order: 3; width: 100%; overflow-x: auto; white-space: nowrap; }
   .bar-row { grid-template-columns: 110px 1fr 82px; font-size: 12.5px; }
 }
+
+/* KZ / RU / EN switch in the staff header */
+.staff-lang { display: flex; gap: 2px; padding: 3px; border-radius: 999px; background: rgba(255,255,255,.7); border: 1px solid rgba(180,106,114,.25); }
+.staff-lang button { border: 0; background: transparent; font: inherit; font-size: 12px; font-weight: 700; color: var(--rose-dark); padding: 5px 9px; border-radius: 999px; cursor: pointer; }
+.staff-lang button.on { background: var(--rose-dark); color: #fff; }
+.staff-lang { flex-shrink: 0; }
+.top .tabs { min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.top .pill-note { flex-shrink: 1; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 1500px) { .top .brand small { display: none; } .tabs a { padding: 8px 11px; } .top { gap: 10px; } }

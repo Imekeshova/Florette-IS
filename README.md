@@ -55,7 +55,7 @@ To change the demo passwords on a hosting service, set the environment variables
 | **Main business process** | Staff site → Orders | Order → Paid → Being made → Photo approved → Picked up → Delivered. Every step has a time stamp. The florist attaches a photo of the bouquet and **the customer approves it in the shop** (or asks to remake it with a comment). The courier cannot take the order before the photo is approved. For phone / Instagram customers without a shop account, staff confirm the approval for them. Late orders turn red. |
 | **Supply chain** | Staff site → Stock | Low-stock alert, **reorder suggestion** (quantity, cost, message grouped by supplier) and a supplier list with delivery days (1 to 6 days). A restock button adds delivered goods to stock. |
 | **CRM** | Manager → Customers | Groups VIP / Regular / Sleeping / New calculated from orders, order history per customer, and an **automatic promo** `BACK10-<id>` (10% off, 30 days, one use) for the Sleeping group. |
-| **Customer screens** | `/static/customer.html` | Browse 20 bouquets, each with its own photo; **search and filters** by price, flower and colour; sorting; cart, checkout with promo code, **test payment** (no real money); **visual order tracking** (6 steps with times, updates every 15 seconds) with **photo approval**; my account. **KZ / RU / EN** switch. Works on a phone. |
+| **Customer screens** | `/static/customer.html` | Browse 20 bouquets, each with its own photo; **search and filters** by price, flower and colour; sorting; cart, checkout with promo code, **test payment** (no real money); **visual order tracking** (6 steps with times, updates every 15 seconds) with **photo approval**; my account. **KZ / RU / EN** switch (bouquet names and the chat assistant too). Works on a phone. |
 | **Dashboard** | Manager → Dashboard | KPI cards from the live database (delivered orders, revenue, average order, on-time %, late orders, average delivery minutes, repeat customers, rating), revenue by channel, top bouquets, open orders, low-stock list, and a **"Decisions this dashboard supports"** section with two what-if tools (couriers per peak day, flowers to buy before a holiday). |
 | **AI features** | Customer shop → chat assistant; Manager → AI Forecast, Review AI | (1) Chat assistant finds bouquets from a free-text request in Russian, Kazakh or English (budget, flower, colour, occasion). (2) Review AI: sentiment and topic analysis of 22 Florette reviews, tested on 41 reviews of another shop. Rule-based, no internet or API key needed. |
 | **Users and roles** | Login screens | 3 roles: customer, staff, manager (see section 2). |
@@ -84,7 +84,7 @@ To change the demo passwords on a hosting service, set the environment variables
 ```
 python3 test_system.py     # 46 checks: ERP, stock triggers, order statuses, restart persistence
 python3 test_crm.py        # 22 checks: CRM groups, promo, supply chain
-python3 test_shop.py       # 22 checks: photo approval by the customer, shop accounts, 20 unique photos, KZ/RU/EN texts
+python3 test_shop.py       # 27 checks: photo approval by the customer, shop accounts, 20 unique photos, KZ/RU/EN texts, chat languages
 python3 test_bi_ai.py      # dashboard, AI forecast, chat assistant
 python3 check_db.py        # database consistency checks
 ```
@@ -117,6 +117,8 @@ Files: `seed.py` builds the database, `data/*.csv` and `data/*.json` hold the sa
 | `seed.py`, `check_db.py`, `demo_setup.py` | Database creation, checks, demo login for the promo story |
 | `test_system.py`, `test_crm.py`, `test_shop.py`, `test_bi_ai.py` | Automated tests |
 | `static/i18n.js` | Shop texts in Kazakh, Russian and English |
+| `static/staff-i18n.js` | KZ / RU / EN for the staff and manager panel (switch in the top right corner) |
+| `product_i18n.py` | Bouquet names and compositions in Russian and Kazakh (shop and chat) |
 | `static/img/p1.jpg … p20.jpg` | One photo per bouquet (sources and licenses in `static/img/CREDITS.md`) |
 | `static/` | Web pages: `index.html` (staff and manager), `customer.html` (shop) |
 | `report/`, `defense/` | Earlier endterm report and defense guide |
