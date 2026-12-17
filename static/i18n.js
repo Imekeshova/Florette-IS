@@ -213,6 +213,11 @@ function serverError(msg) {
     const i = shopLang === "ru" ? 0 : shopLang === "kk" ? 1 : -1;
     if (i < 0) return msg;
     if (msg.startsWith("Not enough stock")) return STOCK_ERROR[i];
+    let m = msg.match(/^This promo code was already used for order (FL-\d+)\.$/);
+    if (m) return ["Этот промокод уже использован (заказ " + m[1] + ").", "Бұл промокод қолданылған (" + m[1] + " тапсырысы)."][i];
+    if (msg === "This promo code belongs to another customer.") return ["Этот промокод принадлежит другому клиенту.", "Бұл промокод басқа клиенттікі."][i];
+    if (msg === "This promo code has expired.") return ["Срок действия промокода закончился.", "Промокодтың мерзімі өтті."][i];
+    if (msg === "Promo code not found.") return ["Такого промокода нет.", "Мұндай промокод жоқ."][i];
     return SERVER_ERRORS[msg] ? SERVER_ERRORS[msg][i] : msg;
 }
 

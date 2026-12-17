@@ -111,8 +111,8 @@ check("For a phone customer without an account, staff confirm the approval", cod
 
 print("Earlier customer creates a shop account")
 c = sqlite3.connect(DB)
-old_id, old_phone = c.execute("SELECT customer_id, phone FROM customers WHERE customer_id = 1").fetchone()
-old_orders = c.execute("SELECT COUNT(*) FROM orders WHERE customer_id = 1").fetchone()[0]
+old_id, old_phone = c.execute("SELECT customer_id, phone FROM customers WHERE customer_id = 2").fetchone()
+old_orders = c.execute("SELECT COUNT(*) FROM orders WHERE customer_id = 2").fetchone()[0]
 c.close()
 code, r = call("POST", "/auth/register", {"name": "Someone", "phone": old_phone, "password": "flowers123"})
 check("An old phone customer can register in the shop", code == 201 and r["customer"]["customer_id"] == old_id, (code, r))
@@ -163,6 +163,13 @@ call("POST", "/orders/%s/advance" % oid2, token=staff)
 code, lst = call("GET", "/orders?q=%s" % oid2, token=staff)
 row = lst["orders"][0] if lst.get("orders") else {}
 check("Order list marks shop customers", row.get("shop_customer") == 1, row)
+
+# The demo login for the promo story works on a fresh database (Render) without demo_setup.py
+server.ensure_demo_login()
+code, r = call("POST", "/auth/login", {"phone": "+77083262705", "password": "demo1234"})
+check("Demo login +77083262705 / demo1234 works on a fresh database", code == 200, r)
+code, pr = call("GET", "/customer/promo", token=r.get("token"))
+check("The demo customer has the promo code BACK10-0001", "BACK10-0001" in json.dumps(pr), pr)
 
 srv.shutdown()
 print("\n%d of %d tests passed." % (sum(results), len(results)))

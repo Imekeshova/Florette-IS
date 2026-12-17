@@ -1281,6 +1281,26 @@ class Handler(BaseHTTPRequestHandler):
         self.handle_any("POST")
 
 
+DEMO_PHONE, DEMO_PASSWORD = "+77083262705", "demo1234"
+
+
+def ensure_demo_login():
+    """Demo login for the CRM promo story: the Sleeping customer +77083262705 (code BACK10-0001)
+    can log in to the shop with demo1234. Only set when this customer has no password yet,
+    so it works on a fresh database (Render) and never overwrites a real account."""
+    c = sqlite3.connect(DB)
+    try:
+        row = c.execute("SELECT customer_id FROM customers WHERE phone = ? AND password_hash IS NULL",
+                        (DEMO_PHONE,)).fetchone()
+        if row:
+            salt = secrets.token_hex(16)
+            c.execute("UPDATE customers SET password_salt = ?, password_hash = ? WHERE customer_id = ?",
+                      (salt, _password_digest(DEMO_PASSWORD, salt), row[0]))
+            c.commit()
+    finally:
+        c.close()
+
+
 def main():
     if not os.path.exists(DB):
         import seed
@@ -1298,6 +1318,7 @@ def main():
     crm.upgrade(c)
     crm.generate_promos(c)
     c.close()
+    ensure_demo_login()
     port = int(os.environ.get("PORT") or (sys.argv[1] if len(sys.argv) > 1 else 8081))
     host = os.environ.get("HOST") or "127.0.0.1"  # hosting sets HOST=0.0.0.0
     srv = FloretteServer((host, port), Handler)

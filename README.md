@@ -25,7 +25,7 @@ Stop the server with `Ctrl+C`.
 
 **Open it on a phone (same Wi-Fi as the laptop):** start with `HOST=0.0.0.0 python3 server.py` (Windows: `set HOST=0.0.0.0` first), then open `http://<laptop-IP>:8081/static/customer.html` on the phone.
 
-**Prepare the demo (once, with the server stopped):** `python3 demo_setup.py` gives one Sleeping customer a login (`+77083262705` / `demo1234`) so the CRM promo can be shown in the shop. Then start the server.
+**Demo login for the promo story:** the server gives one Sleeping customer a shop login (`+77083262705` / `demo1234`) by itself, also on Render after every deploy. (`python3 demo_setup.py` does the same by hand.)
 
 **Reset all data before the demo:** stop the server, delete `florette.db` and the files in `uploads/`, run `python3 demo_setup.py`, start again.
 
@@ -76,7 +76,7 @@ To change the demo passwords on a hosting service, set the environment variables
 
 **C. CRM and AI**
 
-7. Manager → **Customers**: the Sleeping group has 20 customers, each with a promo code. In the shop log in as `+77083262705` / `demo1234` (after `demo_setup.py`): **My account** shows the personal code `BACK10-0001`. Click *Use at checkout*: the price drops by 10% (21,000 → 18,900 ₸ for *Pink Roses 15*) and the code cannot be used a second time.
+7. Manager → **Customers**: the Sleeping group has 20 customers, each with a promo code. In the shop log in as `+77083262705` / `demo1234`: **My account** shows the personal code `BACK10-0001`. Click *Use at checkout*: the price drops by 10% (21,000 → 18,900 ₸ for *Pink Roses 15*) and the code cannot be used a second time.
 8. In the shop chat type: `розовые розы до 25000 на день рождения`. The assistant returns matching bouquets.
 
 **D. Automatic tests** (they use a temporary database; your `florette.db` is never touched)
@@ -84,7 +84,7 @@ To change the demo passwords on a hosting service, set the environment variables
 ```
 python3 test_system.py     # 46 checks: ERP, stock triggers, order statuses, restart persistence
 python3 test_crm.py        # 22 checks: CRM groups, promo, supply chain
-python3 test_shop.py       # 27 checks: photo approval by the customer, shop accounts, 20 unique photos, KZ/RU/EN texts, chat languages
+python3 test_shop.py       # 29 checks: photo approval by the customer, shop accounts, 20 unique photos, KZ/RU/EN texts, chat languages
 python3 test_bi_ai.py      # dashboard, AI forecast, chat assistant
 python3 check_db.py        # database consistency checks
 ```
