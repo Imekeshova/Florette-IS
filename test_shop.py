@@ -145,6 +145,25 @@ html = open(os.path.join(HERE, "static", "customer.html"), encoding="utf-8").rea
 used = set(re.findall(r'data-i18n(?:-ph)?="([^"]+)"', html))
 check("Every text on the shop page has a translation", used <= keys("en"), used - keys("en"))
 
+# Bouquet names in RU / KZ, and the chat assistant in the shop language
+check("Every bouquet has a Russian and a Kazakh name",
+      all(p.get("i18n", {}).get("ru", {}).get("name") and p["i18n"].get("kk", {}).get("name") for p in cat["products"]),
+      [p["name"] for p in cat["products"] if not p.get("i18n")])
+code, r = call("POST", "/chat", {"message": "қызғалдақ", "lang": "kk"})
+check("Chat answers in Kazakh and finds tulips", "таптым" in r["reply"] and "қызғалдақ" in r["reply"].lower(), r["reply"][:80])
+code, r = call("POST", "/chat", {"message": "Roses up to 20 000", "lang": "en"})
+check("Chat answers in English with a budget", "up to 20 000" in r["reply"] and all(p["price"] <= 20000 for p in r["products"]),
+      r["reply"][:80])
+code, r = call("POST", "/chat", {"message": "На 8 марта", "lang": "ru"})
+check("\"8 марта\" is a holiday, not a price of 8 000", r["reply"].startswith("Ищу: повод: 8 марта."), r["reply"][:80])
+
+# Staff order list knows which orders come from the online shop (no quick "Photo approved" button for them)
+oid2 = new_order("+7 701 555 11 22", "Aigerim Test")
+call("POST", "/orders/%s/advance" % oid2, token=staff)
+code, lst = call("GET", "/orders?q=%s" % oid2, token=staff)
+row = lst["orders"][0] if lst.get("orders") else {}
+check("Order list marks shop customers", row.get("shop_customer") == 1, row)
+
 srv.shutdown()
 print("\n%d of %d tests passed." % (sum(results), len(results)))
 sys.exit(0 if all(results) else 1)

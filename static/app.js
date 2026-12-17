@@ -271,6 +271,16 @@ async function renderDashboard() {
       "</div></div>"
     : "";
 
+  // One line under the 4 numbers: what the manager should do today
+  const todo = [];
+  if (ls.connected && ls.count > 0) todo.push("reorder " + ls.count + " low stock item" + (ls.count > 1 ? "s" : "") + " now (" + esc(ls.items.slice(0, 2).map((x) => x.item_name).join(", ")) + (ls.count > 2 ? " and more" : "") + ")");
+  else if (ls.connected) todo.push("no urgent reorder, stock is above the minimum");
+  if (bs) todo.push("keep enough flowers for <b>" + esc(bs.name) + "</b>, the best seller");
+  if (k.on_time_percent != null) todo.push(k.on_time_percent < 95 ? "only " + k.on_time_percent + " % of deliveries are on time, add a courier on busy days" : "deliveries are on time, keep the courier plan");
+  const decisionLine = todo.length
+    ? '<div class="card" style="margin:0 0 16px;padding:12px 16px;border-left:4px solid #8E4A55"><b>Decision for today:</b> ' + todo.join("; ") + ".</div>"
+    : "";
+
   const decisionGuide =
     '<div class="card" style="margin-bottom:16px"><h2>How managers use this Dashboard for decisions</h2>' +
     '<div class="scroll-x"><table><tr><th>Indicator / Chart</th><th>What it measures</th><th>Managerial decision</th><th>Type</th></tr>' +
@@ -293,6 +303,7 @@ async function renderDashboard() {
     '<div class="card kpi exec"><div class="label">Best-selling Product</div><div class="value kpi-text">' + esc(bs ? bs.name : "-") + '</div><div class="hint">' + (bs ? num(bs.units) + " units · " + kzt(bs.revenue) : "No sales yet") + "</div></div>" +
     kpi("Low Stock Items", ls.connected ? val(ls.count) : "N/A", lowHint, lowCls) +
     "</div>" +
+    decisionLine +
     alertStrip +
 
     '<div class="grid kpis kpis-ops">' +
@@ -437,7 +448,9 @@ async function loadOrders() {
       const timing = o.on_time === "no" ? ' <span class="red">late</span>' : (o.overdue ? ' <span class="red">overdue</span>' : (o.on_time === "yes" ? ' <span class="green">on time</span>' : pickupHint(o)));
       const photo = o.photo_link ? (o.photo_approved ? '<span class="green">approved</span>' : "attached") : '<span class="muted">none</span>';
       return '<tr class="' + cls + '"><td><a href="#" data-open="' + o.order_id + '">' + o.order_id + "</a>" + (o.is_demo ? ' <span class="chip">live</span>' : "") + "</td><td>" + esc(o.customer_name) + '<div class="muted small">' + esc(o.phone) + "</div></td><td>" + esc(o.bouquet) + (o.quantity > 1 ? " x" + o.quantity : "") + '</td><td class="num">' + num(o.amount) + "</td><td>" + esc(o.channel) + "</td><td>" + esc(o.delivery_slot) + timing + "</td><td>" + badge(o.status) + "</td><td>" + photo + "</td><td>" +
-        (o.next_status ? '<button class="small-btn" data-adv="' + o.order_id + '">&rarr; ' + esc(o.next_status) + "</button>" : "") + "</td></tr>";
+        (o.next_status === "Photo approved" && o.shop_customer
+          ? '<span class="muted small" title="Ordered in the online shop: the customer approves the photo on the Track order page">customer approves</span>'
+          : (o.next_status ? '<button class="small-btn" data-adv="' + o.order_id + '">&rarr; ' + esc(o.next_status) + "</button>" : "")) + "</td></tr>";
     }).join("") + "</table>" + '<p class="muted small" style="padding:6px 8px">Showing ' + r.orders.length + " of " + r.total_in_db + " orders.</p>";
   refreshPickupHints();
   box.querySelectorAll("[data-adv]").forEach((b) => b.addEventListener("click", () => advance(b.dataset.adv)));

@@ -24,6 +24,7 @@ import inventory
 import supply
 import sentiment
 import chatbot
+from product_i18n import i18n_for
 import forecast
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -482,7 +483,9 @@ def api_orders(qs):
     c = conn()
     data = rows(c, """SELECT order_id, customer_name, phone, bouquet, quantity, amount, channel, address, created_at,
                              delivery_slot, status, picked_up_at, delivered_at, on_time, photo_link, photo_approved,
-                             rating, is_demo
+                             rating, is_demo,
+                             EXISTS(SELECT 1 FROM customers cu WHERE cu.customer_id = v_orders.customer_id
+                                    AND cu.password_hash IS NOT NULL) AS shop_customer
                       FROM v_orders WHERE %s
                       ORDER BY (status = 'Delivered'), CASE WHEN status='Delivered' THEN created_at END DESC,
                                delivery_slot LIMIT 400""" % " AND ".join(where), args)
@@ -882,6 +885,8 @@ def api_catalog():
                                             WHERE pc.product_id = p.product_id), 0) AS available
                       FROM products p ORDER BY p.price""")
     c.close()
+    for p in data:  # Russian / Kazakh names for the shop
+        p["i18n"] = i18n_for(p["name"])
     return {"products": data}
 
 
@@ -1087,7 +1092,8 @@ def api_chat(body):
         history = []
     # keep history short to avoid abuse
     history = history[-12:]
-    result = chatbot.reply(message, history)
+    lang = body.get("lang") if body.get("lang") in ("en", "ru", "kk") else "ru"
+    result = chatbot.reply(message, history, lang=lang)
     return result
 
 

@@ -40,9 +40,28 @@ function colorsOf(p) {
     const c = (p.composition || "").toLowerCase();
     return Object.keys(COLORS).filter(k => c.includes(k));
 }
+// Bouquet name and composition in the shop language (the server sends RU / KZ in p.i18n).
+function productById(id) {
+    return products.find(x => Number(x.product_id) === Number(id));
+}
+function pName(p) {
+    const tr = p && p.i18n && p.i18n[shopLang];
+    return (tr && tr.name) || (p && p.name) || "";
+}
+function pComp(p) {
+    const tr = p && p.i18n && p.i18n[shopLang];
+    return (tr && tr.composition) || (p && p.composition) || "";
+}
+// Name for an order or cart line: from the catalog if possible, else the stored English name.
+function nameById(id, fallback) {
+    const p = productById(id);
+    return p ? pName(p) : (fallback || "");
+}
+
 // Search text: name, composition, and flower / color names in all three languages.
 function searchText(p) {
     const words = [p.name, p.composition];
+    Object.values(p.i18n || {}).forEach(tr => words.push(tr.name, tr.composition));
     ["en", "ru", "kk"].forEach(l => {
         flowersOf(p).forEach(f => words.push(I18N[l]["fl." + f]));
         colorsOf(p).forEach(c => words.push(I18N[l]["col." + c]));
@@ -53,17 +72,22 @@ function searchText(p) {
 const filters = { q: "", price: "", flower: "", colors: [], sort: "recommended" };
 
 async function api(path, options = {}) {
-    const response = await fetch(API + path, {
+    let response, data;
+    try {
+        response = await fetch(API + path, {
         ...options,
         headers: {
             "Content-Type": "application/json",
             ...(token ? { "Authorization": "Bearer " + token } : {}),
             ...(options.headers || {})
         }
-    });
-    const data = await response.json();
+        });
+        data = await response.json();
+    } catch (e) {
+        throw new Error(t(response ? "err.generic" : "err.network"));
+    }
     if (!response.ok) {
-        const err = new Error(data.error || "Request failed");
+        const err = new Error(serverError(data.error));
         err.status = response.status;
         throw err;
     }
@@ -189,6 +213,7 @@ async function loadCatalog() {
         products = data.products || [];
         renderFilters();
         renderCatalog();
+        renderCart();  // cart lines get names in the shop language
     } catch (error) {
         document.getElementById("product-list").textContent = error.message;
     }
@@ -239,10 +264,10 @@ function renderCatalog() {
     document.getElementById("product-list").innerHTML = list.map(p => `
         <article class="card product-card">
             <div class="strip"></div>
-            <img src="${photoOf(p.product_id)}" alt="${escapeHtml(p.name)}" loading="lazy">
+            <img src="${photoOf(p.product_id)}" alt="${escapeHtml(pName(p))}" loading="lazy">
             <div class="in">
-                <h3>${escapeHtml(p.name)}</h3>
-                <p>${escapeHtml(p.composition || "")}</p>
+                <h3>${escapeHtml(pName(p))}</h3>
+                <p>${escapeHtml(pComp(p))}</p>
                 <div class="tags">${flowersOf(p).map(f => `<span class="ftag">${escapeHtml(t("fl." + f))}</span>`).join("")}
                     <span class="dots">${colorsOf(p).map(c => `<i title="${escapeHtml(t("col." + c))}" style="background:${COLORS[c]}"></i>`).join("")}</span></div>
                 <p>${escapeHtml(t("product.stems", { n: Number(p.stems || 0) }))}</p>
@@ -281,7 +306,7 @@ function addToCart(productId, notify) {
         cart.push({ product_id: Number(product.product_id), name: product.name, price: Number(product.price), quantity: 1 });
     }
     saveCart();
-    if (notify) toast(t("product.added") + ": " + product.name);
+    if (notify) toast(t("product.added") + ": " + pName(product));
 }
 
 function changeQuantity(productId, amount) {
@@ -299,7 +324,7 @@ function renderCart() {
     container.innerHTML = cart.map(item => `
         <div class="cart-item">
             <img class="thumb" src="${photoOf(item.product_id)}" alt="">
-            <span class="name">${escapeHtml(item.name)}</span>
+            <span class="name">${escapeHtml(nameById(item.product_id, item.name))}</span>
             <span class="qty">
                 <button type="button" aria-label="-1" onclick="changeQuantity(${Number(item.product_id)}, -1)">−</button>
                 <span>${Number(item.quantity)}</span>
@@ -460,7 +485,7 @@ async function trackOrder(orderId) {
                     <img class="thumb" src="${photoOf(order.product_id)}" alt="">
                     <div class="grow">
                         <h3>${escapeHtml(order.order_id)} ${statusBadge(order.status)}</h3>
-                        <p class="muted small">${escapeHtml(order.bouquet || "")}${order.quantity > 1 ? " ×" + Number(order.quantity) : ""} · ${money(order.amount)}</p>
+                        <p class="muted small">${escapeHtml(nameById(order.product_id, order.bouquet))}${order.quantity > 1 ? " ×" + Number(order.quantity) : ""} · ${money(order.amount)}</p>
                     </div>
                 </div>
                 <div class="progress" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><i style="width:${pct}%"></i></div>
@@ -527,7 +552,7 @@ async function loadOrders() {
                     <div class="in">
                         <div class="row">${statusBadge(order.status)}<span class="muted small">${escapeHtml(order.created_at || "")}</span></div>
                         <h3>${escapeHtml(order.order_id)}</h3>
-                        <p class="muted">${escapeHtml(product ? product.name : "")}${order.quantity > 1 ? " ×" + Number(order.quantity) : ""}</p>
+                        <p class="muted">${escapeHtml(product ? pName(product) : "")}${order.quantity > 1 ? " ×" + Number(order.quantity) : ""}</p>
                         <div class="mini-steps">${STEPS.map((s, i) => `<i class="${i <= step ? "on" : ""}" title="${escapeHtml(t("st." + s))}"></i>`).join("")}</div>
                         ${needPhoto ? `<p class="red small">📷 ${escapeHtml(t("ord.needPhoto"))}</p>` : ""}
                         <div class="amount">${money(order.amount)}</div>
@@ -630,11 +655,7 @@ window.addEventListener("hashchange", openTrackLink);
         fab.setAttribute("aria-expanded", "true");
         if (!greeted) {
             greeted = true;
-            appendBot(
-                "Сәлем! Я помощник Florette.\nНапишите, что ищете — бюджет, цветок или повод.\nНапример: «розы до 20 000» или «маме на день рождения».",
-                [],
-                ["Розы до 20 000 ₸", "Тюльпаны", "Недорогой букет", "На 8 марта"]
-            );
+            appendBot(t("chat.hello"), [], [t("chat.s1"), t("chat.s2"), t("chat.s3"), t("chat.s4")]);
         }
         setTimeout(() => input.focus(), 100);
     }
@@ -643,6 +664,13 @@ window.addEventListener("hashchange", openTrackLink);
         fab.setAttribute("aria-expanded", "false");
     }
     fab.addEventListener("click", () => panel.hidden ? openChat() : closeChat());
+    // a new language before the first question: greet again in that language
+    document.addEventListener("langchange", () => {
+        if (history.length) return;
+        messages.innerHTML = "";
+        greeted = false;
+        if (!panel.hidden) openChat();
+    });
     closeBtn.addEventListener("click", closeChat);
 
     function renderMarkdownLite(text) {
@@ -661,8 +689,8 @@ window.addEventListener("hashchange", openTrackLink);
                 row.className = "chat-product";
                 row.innerHTML =
                     '<img class="cp-img" src="' + photoOf(p.product_id) + '" alt="">' +
-                    '<div class="grow"><div class="cp-name">' + escapeHtml(p.name) + '</div>' +
-                    '<div class="cp-meta">' + Number(p.stems) + ' stems · ' + escapeHtml(p.composition || "") + '</div></div>' +
+                    '<div class="grow"><div class="cp-name">' + escapeHtml(pName(p)) + '</div>' +
+                    '<div class="cp-meta">' + escapeHtml(t("product.stems", { n: Number(p.stems) })) + ' · ' + escapeHtml(pComp(p)) + '</div></div>' +
                     '<div style="text-align:right"><div class="cp-price">' + money(p.price) + '</div>' +
                     '<button type="button" class="primary" data-add="' + Number(p.product_id) + '">' + escapeHtml(t("product.add")) + '</button></div>';
                 box.appendChild(row);
@@ -711,13 +739,13 @@ window.addEventListener("hashchange", openTrackLink);
         messages.appendChild(typing);
         messages.scrollTop = messages.scrollHeight;
         try {
-            const res = await api("/chat", { method: "POST", body: JSON.stringify({ message: text, history }) });
+            const res = await api("/chat", { method: "POST", body: JSON.stringify({ message: text, history, lang: shopLang }) });
             typing.remove();
             history.push({ role: "bot", text: res.reply });
             appendBot(res.reply || "", res.products || [], res.suggestions || []);
         } catch (err) {
             typing.remove();
-            appendBot("Не удалось ответить: " + err.message, [], ["Розы", "До 20 000 ₸"]);
+            appendBot(t("chat.err") + " " + err.message, [], [t("chat.s2"), t("chat.s1")]);
         } finally {
             busy = false;
             input.focus();

@@ -51,6 +51,10 @@ const I18N = {
         "sd.Photo approved": "Bouquet photo approved", "sd.Picked up": "Courier is on the way", "sd.Delivered": "Bouquet delivered",
         "ord.title": "My orders", "ord.view": "Track order", "ord.none": "No orders yet.",
         "ord.needPhoto": "The photo is waiting for your approval",
+        "chat.hello": "Hi! I am the Florette assistant.\nTell me what you are looking for: a budget, a flower or an occasion.\nFor example: \u201croses up to 20 000\u201d or \u201cfor mom's birthday\u201d.",
+        "chat.s1": "Roses up to 20 000 ₸", "chat.s2": "Tulips", "chat.s3": "Cheap bouquet", "chat.s4": "For March 8",
+        "chat.err": "Sorry, I could not answer.",
+        "err.generic": "Something went wrong. Please try again.", "err.network": "No connection to the server. Check the internet and try again.",
         "chat.title": "Florette assistant", "chat.sub": "I can pick a bouquet by budget, color or occasion",
         "chat.ph": "For example: roses up to 20 000", "chat.send": "Send",
         "footer": "Florette · Turksib market, Suyunbay Ave. 251/7, Almaty"
@@ -103,6 +107,10 @@ const I18N = {
         "sd.Photo approved": "Фото букета одобрено", "sd.Picked up": "Курьер в пути", "sd.Delivered": "Букет доставлен",
         "ord.title": "Мои заказы", "ord.view": "Отследить", "ord.none": "Заказов пока нет.",
         "ord.needPhoto": "Фото ждёт вашего одобрения",
+        "chat.hello": "Сәлем! Я помощник Florette.\nНапишите, что ищете: бюджет, цветок или повод.\nНапример: «розы до 20 000» или «маме на день рождения».",
+        "chat.s1": "Розы до 20 000 ₸", "chat.s2": "Тюльпаны", "chat.s3": "Недорогой букет", "chat.s4": "На 8 марта",
+        "chat.err": "Не удалось ответить.",
+        "err.generic": "Что-то пошло не так. Попробуйте ещё раз.", "err.network": "Нет связи с сервером. Проверьте интернет и попробуйте ещё раз.",
         "chat.title": "Помощник Florette", "chat.sub": "Подберу букет по бюджету, цвету или поводу",
         "chat.ph": "Например: розы до 20 000", "chat.send": "Отправить",
         "footer": "Florette · рынок Турксиб, пр. Суюнбая 251/7, Алматы"
@@ -155,6 +163,10 @@ const I18N = {
         "sd.Photo approved": "Шоқтың фотосы мақұлданды", "sd.Picked up": "Курьер жолда", "sd.Delivered": "Гүл шоғы жеткізілді",
         "ord.title": "Менің тапсырыстарым", "ord.view": "Қадағалау", "ord.none": "Әзірге тапсырыс жоқ.",
         "ord.needPhoto": "Фото сіздің мақұлдауыңызды күтуде",
+        "chat.hello": "Сәлем! Мен Florette көмекшісімін.\nНе іздейтініңізді жазыңыз: бюджет, гүл немесе мереке.\nМысалы: «20 000-ға дейін раушан» немесе «анаға туған күнге».",
+        "chat.s1": "20 000 ₸ дейін раушан", "chat.s2": "Қызғалдақ", "chat.s3": "Арзан гүл шоғы", "chat.s4": "8 наурызға",
+        "chat.err": "Кешіріңіз, жауап бере алмадым.",
+        "err.generic": "Қате шықты. Қайталап көріңіз.", "err.network": "Серверге қосылу жоқ. Интернетті тексеріп, қайталап көріңіз.",
         "chat.title": "Florette көмекшісі", "chat.sub": "Бюджетке, түске не мерекеге қарай гүл шоғын таңдаймын",
         "chat.ph": "Мысалы: 20 000-ға дейін раушан", "chat.send": "Жіберу",
         "footer": "Florette · Түрксіб базары, Сүйінбай даңғылы 251/7, Алматы"
@@ -168,6 +180,40 @@ function t(key, vars) {
     let s = (I18N[shopLang] && I18N[shopLang][key]) ?? I18N.en[key] ?? key;
     if (vars) Object.keys(vars).forEach(k => { s = s.split("{" + k + "}").join(vars[k]); });
     return s;
+}
+
+// Server messages are in English. The shop shows them in the customer's language.
+const SERVER_ERRORS = {
+    "Check the bouquet, quantity and delivery time.": ["Проверьте букет, количество и время доставки.", "Гүл шоғын, санын және жеткізу уақытын тексеріңіз."],
+    "Customer name is required.": ["Укажите имя.", "Атыңызды жазыңыз."],
+    "Phone number must have at least 10 digits.": ["В номере телефона должно быть минимум 10 цифр.", "Телефон нөмірінде кемінде 10 сан болуы керек."],
+    "Choose a channel.": ["Выберите канал.", "Арнаны таңдаңыз."],
+    "Address is required.": ["Укажите адрес доставки.", "Жеткізу мекенжайын жазыңыз."],
+    "Quantity must be from 1 to 20.": ["Количество: от 1 до 20.", "Саны 1-ден 20-ға дейін болуы керек."],
+    "Unknown bouquet.": ["Такого букета нет в каталоге.", "Мұндай гүл шоғы каталогта жоқ."],
+    "Enter your name.": ["Введите имя.", "Атыңызды енгізіңіз."],
+    "Enter a valid phone number.": ["Введите правильный номер телефона.", "Дұрыс телефон нөмірін енгізіңіз."],
+    "Password must contain at least 6 characters.": ["Пароль должен быть не короче 6 символов.", "Құпиясөз кемінде 6 таңбадан тұруы керек."],
+    "An account with this phone number already exists.": ["Аккаунт с этим номером уже есть. Войдите в него.", "Бұл нөмірмен аккаунт бар. Соған кіріңіз."],
+    "Incorrect phone number or password.": ["Неверный номер телефона или пароль.", "Телефон нөмірі немесе құпиясөз қате."],
+    "Please log in.": ["Пожалуйста, войдите в кабинет.", "Кабинетке кіріңіз."],
+    "Session expired. Please log in again.": ["Сессия закончилась. Войдите ещё раз.", "Сессия аяқталды. Қайта кіріңіз."],
+    "Enter a valid order number.": ["Введите правильный номер заказа, например FL-0101.", "Дұрыс тапсырыс нөмірін енгізіңіз, мысалы FL-0101."],
+    "Order not found.": ["Заказ не найден.", "Тапсырыс табылмады."],
+    "Order not found": ["Заказ не найден.", "Тапсырыс табылмады."],
+    "Only a new order can be paid in the demo.": ["Оплатить можно только новый заказ.", "Тек жаңа тапсырысты төлеуге болады."],
+    "There is no new bouquet photo to check for this order.": ["Для этого заказа пока нет нового фото букета.", "Бұл тапсырыстың әзірге жаңа фотосы жоқ."],
+    "Request is too large.": ["Слишком большой запрос.", "Сұраныс тым үлкен."]
+};
+const STOCK_ERROR = ["Не хватает цветов на складе для этого букета. Выберите другой букет или меньшее количество.",
+                     "Бұл гүл шоғына қоймада гүл жетпейді. Басқа гүл шоғын немесе азырақ санын таңдаңыз."];
+
+function serverError(msg) {
+    if (!msg) return t("err.generic");
+    const i = shopLang === "ru" ? 0 : shopLang === "kk" ? 1 : -1;
+    if (i < 0) return msg;
+    if (msg.startsWith("Not enough stock")) return STOCK_ERROR[i];
+    return SERVER_ERRORS[msg] ? SERVER_ERRORS[msg][i] : msg;
 }
 
 function applyI18n() {
@@ -192,4 +238,5 @@ document.querySelectorAll("[data-lang]").forEach(b => b.addEventListener("click"
 applyI18n();
 
 window.t = t;
+window.serverError = serverError;
 window.setLang = setLang;
