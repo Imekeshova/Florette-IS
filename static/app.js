@@ -71,7 +71,8 @@ function showLogin(message) {
     '<p class="muted small">Log in as <b>Staff</b> (orders, catalog, stock) or as <b>Manager</b> (everything, including the dashboard).</p>' +
     '<div style="display:flex;flex-direction:column;gap:10px;margin-top:12px"><input id="login-user" placeholder="Username" autocomplete="username"><input id="login-pass" type="password" placeholder="Password" autocomplete="current-password">' +
     '<div class="red small" id="login-err">' + esc(message || "") + '</div></div>' +
-    '<div class="actions" style="justify-content:space-between"><span class="muted small">Demo: staff / staff123<br>manager / manager123</span><button class="primary" id="login-go">Log in</button></div></div></div>';
+    '<div class="actions" style="justify-content:space-between"><span class="muted small">Demo: staff / staff123<br>manager / manager123</span><button class="primary" id="login-go">Log in</button></div>' +
+    '<p class="small" style="margin:14px 0 0;text-align:center"><a href="/static/customer.html">Are you a customer? Open the shop →</a></p></div></div>';
   const go = async () => {
     try {
       const r = await post("/staff/login", { username: $("#login-user").value, password: $("#login-pass").value });
